@@ -54,6 +54,8 @@
       .personnel-photo-square { width: 100%; height: 100%; object-fit: cover; }
       .btn-excel { background-color: #27ae60 !important; color: white !important; transition: all 0.3s ease; }
       .btn-excel:hover { background-color: #2ecc71 !important; transform: translateY(-1px); box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1); }
+      @keyframes beklemeBlink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0.2; } }
+      .bekleme-blink { animation: beklemeBlink 1s infinite; }
     </style>
 
     <!-- React & Babel -->
@@ -143,6 +145,89 @@
         const YONETIM_NAMES = ["MEHMET SEFA YÜCEDAĞ", "TEZCAN GÜZER", "ALPER ÖZMETİN" ,"MURAT AKMEŞE"];
 
         const GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbw4wi3NBWUfH7apbpqKD3LklepDehUe0QmRxemmChECXtkPgbAwZWU4Ifkn8W5lJ6lc/exec"; 
+        const EXTERNAL_MURAT_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbweJhNSVq6dU_p2poVTpDYVr2z0f01jmnce1x39FArXA197m3qtUIr8em4TQ4rLFHgZ/exec";
+
+        const postAppsScriptAction = async (url, action, payload = {}, timeoutMs = 15000) => {
+            const controller = new AbortController();
+            const timeoutId = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
+            try {
+                const res = await fetch(url, {
+                    method: 'POST',
+                    mode: 'cors',
+                    redirect: 'follow',
+                    headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+                    body: JSON.stringify({ action, ...payload }),
+                    signal: controller.signal
+                });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const json = await res.json();
+                if (json && json.success === false) throw new Error(json.error || 'API Hatası');
+                return json && json.data !== undefined ? json.data : json;
+            } finally {
+                if (timeoutId) clearTimeout(timeoutId);
+            }
+        };
+
+        const fetchMuratAkmeseReportData = async () => {
+            const [initRes, attRes] = await Promise.allSettled([
+                postAppsScriptAction(EXTERNAL_MURAT_SCRIPT_URL, 'get_init_data', {}, 15000),
+                postAppsScriptAction(EXTERNAL_MURAT_SCRIPT_URL, 'get_attendance', {}, 20000)
+            ]);
+            const initData = initRes.status === 'fulfilled' ? initRes.value : null;
+            const rawPersonnelList = Array.isArray(initData?.personnel) ? initData.personnel : [];
+            const rawMurat = rawPersonnelList.find(p => {
+                const n = normalizeTrAsciiKey(p.fullName || p.FULL_NAME || '');
+                return n.includes('MURAT AKMESE') || String(p.id || p.ID || '') === '1767704471797';
+            });
+            const muratId = String(rawMurat?.id || rawMurat?.ID || '1767704471797').trim();
+            const muratPerson = {
+                id: muratId,
+                rank: Number(rawMurat?.rank || rawMurat?.RANK) || 1,
+                fullName: String(rawMurat?.fullName || rawMurat?.FULL_NAME || 'MURAT AKMEŞE').trim(),
+                role: Role.PILOT,
+                title: 'C-650 PİLOT',
+                city: String(rawMurat?.city || rawMurat?.CITY || 'Ankara').trim() || 'Ankara',
+                activeFrom: normalizeDate(rawMurat?.activeFrom || rawMurat?.ACTIVE_FROM || ''),
+                activeUntil: normalizeDate(rawMurat?.activeUntil || rawMurat?.ACTIVE_UNTIL || ''),
+                unit: 'C-650',
+                photoUrl: fixDriveUrl(rawMurat?.photoUrl || rawMurat?.PHOTO_URL || '')
+            };
+            const rawAtt = attRes.status === 'fulfilled' && Array.isArray(attRes.value) ? attRes.value : [];
+            const muratRecs = rawAtt
+                .filter(r => String(r.personId || r.PERSON_ID || '').trim() === muratId)
+                .map(r => ({
+                    id: String(r.id || r.ID || ''),
+                    personId: muratId,
+                    date: normalizeDate(r.date || r.DATE),
+                    status: normalizeAttendanceStatus(r.status || r.STATUS),
+                    dutyLocation: String(r.dutyLocation || r.DUTY_LOCATION || '').trim(),
+                    dutyLocationDetail: String(r.dutyLocationDetail || r.DUTY_LOCATION_DETAIL || '').trim(),
+                    dutyType: String(r.dutyType || r.DUTY_TYPE || 'Planlı').trim(),
+                    leaveType: String(r.leaveType || r.LEAVE_TYPE || '').trim(),
+                    note: String(r.note || r.NOTE || '').trim(),
+                    infoNote: String(r.infoNote || r.INFO_NOTE || r.yoklamaBilgiNotu || '').trim()
+                }))
+                .filter(r => r.date && r.status && r.status !== '');
+            return { person: muratPerson, recs: muratRecs };
+        };
+
+        const mergeMuratAkmeseForReport = (personnelList, recsList, muratData) => {
+            const basePersonnel = Array.isArray(personnelList) ? personnelList : [];
+            const baseRecs = Array.isArray(recsList) ? recsList : [];
+            if (!muratData || !muratData.person) {
+                return { personnel: basePersonnel, recs: baseRecs };
+            }
+            const muratId = String(muratData.person.id);
+            const filteredPersonnel = basePersonnel.filter(p => {
+                const n = normalizeTrAsciiKey(p.fullName || '');
+                return String(p.id) !== muratId && !n.includes('MURAT AKMESE');
+            });
+            const filteredRecs = baseRecs.filter(r => String(r.personId) !== muratId);
+            return {
+                personnel: [...filteredPersonnel, muratData.person],
+                recs: [...filteredRecs, ...(muratData.recs || [])]
+            };
+        };
 
         const CITIES = ['Adana', 'Adıyaman', 'Afyonkarahisar', 'Ağrı', 'Amasya', 'Ankara', 'Antalya', 'Artvin', 'Aydın', 'Balıkesir', 'Bilecik', 'Bingöl', 'Bitlis', 'Bolu', 'Burdur', 'Bursa', 'Çanakkale', 'Çankırı', 'Çorum', 'Denizli', 'Diyarbakır', 'Edirne', 'Elazığ', 'Erzincan', 'Erzurum', 'Eskişehir', 'Gaziantep', 'Giresun', 'Gümüşhane', 'Hakkari', 'Hatay', 'Isparta', 'Mersin', 'İstanbul', 'İzmir', 'Kars', 'Kastamonu', 'Kayseri', 'Kırklareli', 'Kırşehir', 'Kocaeli', 'Konya', 'Kütahya', 'Malatya', 'Manisa', 'Kahramanmaraş', 'Mardin', 'Muğla', 'Muş', 'Nevşehir', 'Niğde', 'Ordu', 'Rize', 'Sakarya', 'Samsun', 'Siirt', 'Siirt', 'Siirt', 'Sinop', 'Sivas', 'Tekirdağ', 'Tokat', 'Trabzon', 'Tunceli', 'Şanlıurfa', 'Uşak', 'Van', 'Yozgat', 'Zonguldak', 'Aksaray', 'Bayburt', 'Karaman', 'Kırıkkale', 'Batman', 'Şırnak', 'Bartın', 'Ardahan', 'Iğdır', 'Yalova', 'Karabük', 'Kilis', 'Osmaniye', 'Düzce', 'YURT DIŞI'];
 
@@ -1686,7 +1771,8 @@
             headerChartCell.alignment = { horizontal: 'left', vertical: 'middle', indent: 1 };
             summarySheet.getRow(startChartNavRow).height = 24;
 
-            STAT_CHART_DEFINITIONS.forEach((chartDef, idx) => {
+            const navChartDefinitions = STAT_CHART_DEFINITIONS.filter(c => c.id !== 7);
+            navChartDefinitions.forEach((chartDef, idx) => {
                 const curRow = startChartNavRow + 1 + idx;
                 summarySheet.mergeCells(`A${curRow}:N${curRow}`);
                 const c = summarySheet.getCell(`A${curRow}`);
@@ -1696,13 +1782,24 @@
                 summarySheet.getRow(curRow).height = 20;
             });
 
-            const periodNavRow = startChartNavRow + 1 + STAT_CHART_DEFINITIONS.length;
+            const periodNavRow = startChartNavRow + 1 + navChartDefinitions.length;
             summarySheet.mergeCells(`A${periodNavRow}:N${periodNavRow}`);
             const periodNavCell = summarySheet.getCell(`A${periodNavRow}`);
             periodNavCell.value = { text: 'GÖREV PERİYOT SAYILARI (Personel & İl Bazlı Görev Periyot Tablosu)', hyperlink: `#'GÖREV PERİYOT SAYILARI'!A1` };
             periodNavCell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0D9488' }, underline: true };
             periodNavCell.alignment = { horizontal: 'left', vertical: 'middle', indent: 2 };
             summarySheet.getRow(periodNavRow).height = 20;
+
+            const chart7Def = STAT_CHART_DEFINITIONS.find(c => c.id === 7);
+            if (chart7Def) {
+                const chart7NavRow = periodNavRow + 1;
+                summarySheet.mergeCells(`A${chart7NavRow}:N${chart7NavRow}`);
+                const chart7Cell = summarySheet.getCell(`A${chart7NavRow}`);
+                chart7Cell.value = { text: chart7Def.sheetName, hyperlink: `#'${chart7Def.sheetName}'!A1` };
+                chart7Cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0000FF' }, underline: true };
+                chart7Cell.alignment = { horizontal: 'left', vertical: 'middle', indent: 3 };
+                summarySheet.getRow(chart7NavRow).height = 20;
+            }
 
             // 1B. BİRİM BAZLI PERSONEL DAĞILIM SAYFALARI (AT-802, T-70, BELL-429 [Merkez+Taşra], B-360, C-650)
             const { breakdownLinks, personBreakdownCells, fleetDisGorevAvgRefs } = addUnitBreakdownWorksheets({
@@ -2043,7 +2140,7 @@
                 const pAvgRow = periodSheet.getRow(periodRowIdx);
                 pAvgRow.height = 22;
                 periodSheet.mergeCells(`A${periodRowIdx}:C${periodRowIdx}`);
-                pAvgRow.getCell(1).value = 'GENEL ORTALAMA';
+                pAvgRow.getCell(1).value = 'ORT (GENEL ORTALAMA)';
                 pAvgRow.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
                 const avgDistAll = Number((sortedPersonStatsForFmi.reduce((a, s) => a + (s.distinctDutyCitiesCount || 0), 0) / sortedPersonStatsForFmi.length).toFixed(2));
                 const avgTotPerAll = Number((sortedPersonStatsForFmi.reduce((a, s) => a + (s.totalPeriods || 0), 0) / sortedPersonStatsForFmi.length).toFixed(2));
@@ -2051,7 +2148,7 @@
                 pAvgRow.getCell(4).value = { formula: `ROUND(AVERAGE(D${firstPeriodDataRow}:D${lastPeriodDataRow}), 2)`, result: avgDistAll };
                 pAvgRow.getCell(5).value = { formula: `ROUND(AVERAGE(E${firstPeriodDataRow}:E${lastPeriodDataRow}), 2)`, result: avgTotPerAll };
                 pAvgRow.getCell(6).value = { formula: `ROUND(AVERAGE(F${firstPeriodDataRow}:F${lastPeriodDataRow}), 1)`, result: avgGorevGunAll };
-                pAvgRow.getCell(7).value = `${sortedPersonStatsForFmi.length} Personel Ortalaması`;
+                pAvgRow.getCell(7).value = `TOPLAM PERİYOT ORT.: ${avgTotPerAll} (${sortedPersonStatsForFmi.length} Personel Ort.)`;
                 allPeriodCities.forEach((cName, cIdx) => {
                     const colIdx = 8 + cIdx;
                     const colLet = toExcelColLetter(colIdx);
@@ -2071,6 +2168,73 @@
                     if (c >= 4 && c <= 6) pAvgRow.getCell(c).alignment = { horizontal: 'center', vertical: 'middle' };
                 }
                 pAvgRow.getCell(7).alignment = { horizontal: 'left', vertical: 'middle', indent: 1 };
+
+                const totalRowIdx = periodRowIdx + 1;
+                const pTotalRow = periodSheet.getRow(totalRowIdx);
+                pTotalRow.height = 22;
+                periodSheet.mergeCells(`A${totalRowIdx}:C${totalRowIdx}`);
+                pTotalRow.getCell(1).value = 'TOPLAM';
+                pTotalRow.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
+                const sumDistAll = sortedPersonStatsForFmi.reduce((a, s) => a + (s.distinctDutyCitiesCount || 0), 0);
+                const sumTotPerAll = sortedPersonStatsForFmi.reduce((a, s) => a + (s.totalPeriods || 0), 0);
+                const sumGorevGunAll = sortedPersonStatsForFmi.reduce((a, s) => a + ((s.planliGorev || 0) + (s.plansizGorev || 0)), 0);
+                pTotalRow.getCell(4).value = { formula: `SUM(D${firstPeriodDataRow}:D${lastPeriodDataRow})`, result: sumDistAll };
+                pTotalRow.getCell(5).value = { formula: `SUM(E${firstPeriodDataRow}:E${lastPeriodDataRow})`, result: sumTotPerAll };
+                pTotalRow.getCell(6).value = { formula: `SUM(F${firstPeriodDataRow}:F${lastPeriodDataRow})`, result: sumGorevGunAll };
+                pTotalRow.getCell(7).value = `Toplam ${sumTotPerAll} Periyot (${sortedPersonStatsForFmi.length} Personel)`;
+                allPeriodCities.forEach((cName, cIdx) => {
+                    const colIdx = 8 + cIdx;
+                    const colLet = toExcelColLetter(colIdx);
+                    const sumCityVal = sortedPersonStatsForFmi.reduce((a, s) => a + (s.cityPeriodCounts?.[cName] || 0), 0);
+                    pTotalRow.getCell(colIdx).value = { formula: `SUM(${colLet}${firstPeriodDataRow}:${colLet}${lastPeriodDataRow})`, result: sumCityVal };
+                    pTotalRow.getCell(colIdx).alignment = { horizontal: 'center', vertical: 'middle' };
+                });
+                for (let c = 1; c <= totalPeriodCols; c++) {
+                    pTotalRow.getCell(c).border = thinBorder;
+                    pTotalRow.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD1FAE5' } };
+                    pTotalRow.getCell(c).font = {
+                        name: 'Calibri',
+                        size: 10,
+                        bold: true,
+                        color: c === 4 ? { argb: 'FFB45309' } : (c === 5 ? { argb: 'FF0F766E' } : { argb: 'FF064E3B' })
+                    };
+                    if (c >= 4 && c <= 6) pTotalRow.getCell(c).alignment = { horizontal: 'center', vertical: 'middle' };
+                }
+                pTotalRow.getCell(7).alignment = { horizontal: 'left', vertical: 'middle', indent: 1 };
+
+                const totalNoTasraRowIdx = periodRowIdx + 2;
+                const nonTasraStats = sortedPersonStatsForFmi.filter(s => (s.fleetGroup || s.fleet) !== 'BELL-429 (TAŞRA)');
+                const pNoTasraRow = periodSheet.getRow(totalNoTasraRowIdx);
+                pNoTasraRow.height = 22;
+                periodSheet.mergeCells(`A${totalNoTasraRowIdx}:C${totalNoTasraRowIdx}`);
+                pNoTasraRow.getCell(1).value = 'TOPLAM (TAŞRA HARİÇ)';
+                pNoTasraRow.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
+                const sumDistNoTasra = nonTasraStats.reduce((a, s) => a + (s.distinctDutyCitiesCount || 0), 0);
+                const sumTotPerNoTasra = nonTasraStats.reduce((a, s) => a + (s.totalPeriods || 0), 0);
+                const sumGorevGunNoTasra = nonTasraStats.reduce((a, s) => a + ((s.planliGorev || 0) + (s.plansizGorev || 0)), 0);
+                pNoTasraRow.getCell(4).value = { formula: `SUMIF($C$${firstPeriodDataRow}:$C$${lastPeriodDataRow}, "<>BELL-429 (TAŞRA)", D${firstPeriodDataRow}:D${lastPeriodDataRow})`, result: sumDistNoTasra };
+                pNoTasraRow.getCell(5).value = { formula: `SUMIF($C$${firstPeriodDataRow}:$C$${lastPeriodDataRow}, "<>BELL-429 (TAŞRA)", E${firstPeriodDataRow}:E${lastPeriodDataRow})`, result: sumTotPerNoTasra };
+                pNoTasraRow.getCell(6).value = { formula: `SUMIF($C$${firstPeriodDataRow}:$C$${lastPeriodDataRow}, "<>BELL-429 (TAŞRA)", F${firstPeriodDataRow}:F${lastPeriodDataRow})`, result: sumGorevGunNoTasra };
+                pNoTasraRow.getCell(7).value = `Taşra Hariç Toplam ${sumTotPerNoTasra} Periyot (${nonTasraStats.length} Personel)`;
+                allPeriodCities.forEach((cName, cIdx) => {
+                    const colIdx = 8 + cIdx;
+                    const colLet = toExcelColLetter(colIdx);
+                    const sumCityNoTasra = nonTasraStats.reduce((a, s) => a + (s.cityPeriodCounts?.[cName] || 0), 0);
+                    pNoTasraRow.getCell(colIdx).value = { formula: `SUMIF($C$${firstPeriodDataRow}:$C$${lastPeriodDataRow}, "<>BELL-429 (TAŞRA)", ${colLet}${firstPeriodDataRow}:${colLet}${lastPeriodDataRow})`, result: sumCityNoTasra };
+                    pNoTasraRow.getCell(colIdx).alignment = { horizontal: 'center', vertical: 'middle' };
+                });
+                for (let c = 1; c <= totalPeriodCols; c++) {
+                    pNoTasraRow.getCell(c).border = thinBorder;
+                    pNoTasraRow.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
+                    pNoTasraRow.getCell(c).font = {
+                        name: 'Calibri',
+                        size: 10,
+                        bold: true,
+                        color: c === 4 ? { argb: 'FFB45309' } : (c === 5 ? { argb: 'FF0F766E' } : { argb: 'FF78350F' })
+                    };
+                    if (c >= 4 && c <= 6) pNoTasraRow.getCell(c).alignment = { horizontal: 'center', vertical: 'middle' };
+                }
+                pNoTasraRow.getCell(7).alignment = { horizontal: 'left', vertical: 'middle', indent: 1 };
             }
 
             // 3. GENEL ÖZET GRAFİK SAYFALARI (1..7) — Görsellerdeki tablolar, renkler, GENEL ORTALAMA satırı ve renk eşleşen çizgiler
@@ -6064,9 +6228,47 @@ const AnalyticsDashboardModal = ({
     const chartInstanceRef = useRef(null);
     const cityChartCanvasRef = useRef(null);
     const cityChartInstanceRef = useRef(null);
+    const periodTableRef = useRef(null);
+    const scrollToPeriodTableRef = useRef(false);
+
+    useEffect(() => {
+        if (activeTab === 7 && scrollToPeriodTableRef.current && periodTableRef.current) {
+            scrollToPeriodTableRef.current = false;
+            setTimeout(() => {
+                periodTableRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 60);
+        }
+    }, [activeTab]);
 
     const periodSummary = useMemo(() => computePeriodAnalyticsSummary(personStats, summaryFleets), [personStats, summaryFleets]);
     const includedPeriodStats = useMemo(() => (personStats || []).filter(st => !st.isExcluded).sort((a, b) => (a.person.rank || 999) - (b.person.rank || 999)), [personStats]);
+    const periodTableTotals = useMemo(() => {
+        const len = includedPeriodStats.length;
+        const nonTasra = includedPeriodStats.filter(st => (st.fleetGroup || st.fleet) !== 'BELL-429 (TAŞRA)');
+        const sumList = (list) => {
+            const distinct = list.reduce((a, s) => a + (s.distinctDutyCitiesCount || 0), 0);
+            const periods = list.reduce((a, s) => a + (s.totalPeriods || 0), 0);
+            const citySums = {};
+            list.forEach(s => {
+                Object.entries(s.cityPeriodCounts || {}).forEach(([c, cnt]) => {
+                    citySums[c] = (citySums[c] || 0) + (Number(cnt) || 0);
+                });
+            });
+            const citiesText = Object.entries(citySums)
+                .sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0], 'tr-TR'))
+                .map(([c, cnt]) => `${c} (${cnt})`)
+                .join(', ');
+            return { distinct, periods, citiesText, count: list.length };
+        };
+        const allSum = sumList(includedPeriodStats);
+        const noTasraSum = sumList(nonTasra);
+        return {
+            avgDistinct: len > 0 ? Number((allSum.distinct / len).toFixed(2)) : 0,
+            avgPeriods: len > 0 ? Number((allSum.periods / len).toFixed(2)) : 0,
+            allSum,
+            noTasraSum
+        };
+    }, [includedPeriodStats]);
 
     const fleetSummaryRows = useMemo(() => {
         return summaryFleets.map(fleetName => {
@@ -6493,12 +6695,12 @@ const AnalyticsDashboardModal = ({
                                 </div>
                             </div>
 
-                            <div className="bg-forest-950/80 p-4 rounded-xl border border-forest-700">
-                                <h4 className="text-sm font-bold text-teal-300 mb-3">
+                            <div className="bg-forest-950/80 p-4 rounded-xl border border-forest-700 space-y-3">
+                                <h4 className="text-sm font-bold text-teal-300">
                                     GRAFİKLER VE ANALİZLER (Excel Sayfa Adlarıyla Birebir Aynı):
                                 </h4>
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                                    {STAT_CHART_DEFINITIONS.map(c => (
+                                    {STAT_CHART_DEFINITIONS.filter(c => c.id !== 7).map(c => (
                                         <button
                                             key={c.id}
                                             onClick={() => setActiveTab(c.id)}
@@ -6508,6 +6710,22 @@ const AnalyticsDashboardModal = ({
                                             <LucideIcons.ArrowRight size={14} />
                                         </button>
                                     ))}
+                                </div>
+                                <div className="pt-2 border-t border-forest-800 space-y-2">
+                                    <button
+                                        onClick={() => { scrollToPeriodTableRef.current = true; setActiveTab(7); }}
+                                        className="w-full text-left px-3 py-2 rounded-lg bg-forest-900 hover:bg-forest-800 border border-teal-600/60 text-xs sm:text-sm font-bold text-teal-300 hover:text-teal-200 underline flex items-center justify-between"
+                                    >
+                                        <span>GÖREV PERİYOT SAYILARI (Personel &amp; İl Bazlı Görev Periyot Tablosu)</span>
+                                        <LucideIcons.ArrowRight size={14} />
+                                    </button>
+                                    <button
+                                        onClick={() => { scrollToPeriodTableRef.current = false; setActiveTab(7); }}
+                                        className="w-full text-left px-3 py-2 pl-6 rounded-lg bg-forest-900 hover:bg-forest-800 border border-forest-700 text-xs sm:text-sm font-semibold text-blue-300 hover:text-blue-200 underline flex items-center justify-between"
+                                    >
+                                        <span>7-Periyot Sayma Grafik</span>
+                                        <LucideIcons.ArrowRight size={14} />
+                                    </button>
                                 </div>
                             </div>
                         </div>
@@ -6637,11 +6855,11 @@ const AnalyticsDashboardModal = ({
                                             </table>
                                         )}
                                     </div>
-                                    <div className="bg-forest-950/90 rounded-xl border border-forest-700 overflow-hidden">
+                                    <div ref={periodTableRef} className="bg-forest-950/90 rounded-xl border border-forest-700 overflow-hidden">
                                         <div className="px-4 py-2.5 bg-forest-950 border-b border-forest-700 text-xs font-bold text-amber-300">
                                             GÖREV PERİYOT SAYILARI ({includedPeriodStats.length} Personel)
                                         </div>
-                                        <div className="max-h-80 overflow-y-auto overflow-x-auto">
+                                        <div className="max-h-96 overflow-y-auto overflow-x-auto">
                                             <table className="w-full text-xs text-center border-collapse">
                                                 <thead className="sticky top-0 bg-forest-800 text-forest-100 border-b border-forest-700">
                                                     <tr>
@@ -6664,6 +6882,28 @@ const AnalyticsDashboardModal = ({
                                                             <td className="p-2 text-left text-forest-300">{st.periodBreakdownText || 'Görev Periyodu Yok'}</td>
                                                         </tr>
                                                     ))}
+                                                    {includedPeriodStats.length > 0 && (
+                                                        <>
+                                                            <tr className="border-t-2 border-forest-500 bg-forest-800/70 font-bold text-white">
+                                                                <td colSpan="3" className="p-2 text-left">ORT (GENEL ORTALAMA)</td>
+                                                                <td className="p-2 text-amber-300">{periodTableTotals.avgDistinct}</td>
+                                                                <td className="p-2 text-teal-300">{periodTableTotals.avgPeriods}</td>
+                                                                <td className="p-2 text-left text-forest-200">TOPLAM PERİYOT ORT.: {periodTableTotals.avgPeriods} ({includedPeriodStats.length} Personel)</td>
+                                                            </tr>
+                                                            <tr className="border-t border-emerald-700/60 bg-emerald-950/50 font-bold text-emerald-200">
+                                                                <td colSpan="3" className="p-2 text-left">TOPLAM</td>
+                                                                <td className="p-2 text-amber-300">{periodTableTotals.allSum.distinct}</td>
+                                                                <td className="p-2 text-teal-300">{periodTableTotals.allSum.periods}</td>
+                                                                <td className="p-2 text-left text-emerald-200">{periodTableTotals.allSum.citiesText || 'Görev Periyodu Yok'}</td>
+                                                            </tr>
+                                                            <tr className="border-t border-amber-700/60 bg-amber-950/40 font-bold text-amber-200">
+                                                                <td colSpan="3" className="p-2 text-left">TOPLAM (TAŞRA HARİÇ)</td>
+                                                                <td className="p-2 text-amber-300">{periodTableTotals.noTasraSum.distinct}</td>
+                                                                <td className="p-2 text-teal-300">{periodTableTotals.noTasraSum.periods}</td>
+                                                                <td className="p-2 text-left text-amber-200">{periodTableTotals.noTasraSum.citiesText || 'Görev Periyodu Yok'}</td>
+                                                            </tr>
+                                                        </>
+                                                    )}
                                                 </tbody>
                                             </table>
                                         </div>
@@ -6833,7 +7073,7 @@ const ReportDialog = ({ type, onClose, personnel, attendance, reportUnit, report
         </div>
     );
 
-    const PersonItem = ({ p }) => {
+    const PersonItem = ({ p, beklemeIdSet = null }) => {
         let displayName = p.fullName;
         if (type === 'GÖREV') {
             const resolved = resolvePersonStatus(p, today, attendance);
@@ -6841,20 +7081,32 @@ const ReportDialog = ({ type, onClose, personnel, attendance, reportUnit, report
                 displayName = `${p.fullName} (${resolved.dutyLocationDetail.trim()})`.toLocaleUpperCase('tr-TR');
             }
         }
+        const isBekleme = Boolean(beklemeIdSet && beklemeIdSet.has(p.id));
         return (
-            <div className="flex items-center gap-4 p-3 bg-forest-950/40 rounded-xl border border-forest-700/30 hover:border-orange-500/30 hover:bg-forest-800/40 transition-all duration-300 group shadow-sm hover:shadow-orange-500/10">
-                <div className="hidden sm:block w-12 h-12 rounded-lg border border-forest-700/50 overflow-hidden bg-forest-900 flex-shrink-0 group-hover:border-orange-500/30 transition-colors">
+            <div className={`flex items-center gap-4 p-3 rounded-xl transition-all duration-300 group shadow-sm ${
+                isBekleme
+                    ? 'bg-blue-950/35 border-2 border-blue-500 hover:border-blue-400 hover:bg-blue-900/35 hover:shadow-blue-500/20'
+                    : 'bg-forest-950/40 border border-forest-700/30 hover:border-orange-500/30 hover:bg-forest-800/40 hover:shadow-orange-500/10'
+            }`}>
+                <div className={`hidden sm:block w-12 h-12 rounded-lg border overflow-hidden bg-forest-900 flex-shrink-0 transition-colors ${
+                    isBekleme ? 'border-blue-500/70' : 'border-forest-700/50 group-hover:border-orange-500/30'
+                }`}>
                     <SafeImage src={p.photoUrl} personId={p.id} className="personnel-photo-square" />
                 </div>
-                <div className="overflow-hidden">
-                    <div className="text-sm sm:text-base font-bold text-white group-hover:text-orange-400 transition-colors truncate">{displayName}</div>
+                <div className="overflow-hidden min-w-0 flex-1">
+                    <div className="text-sm sm:text-base font-bold text-white group-hover:text-orange-400 transition-colors flex flex-wrap items-center gap-1.5">
+                        <span className="truncate">{displayName}</span>
+                        {isBekleme && (
+                            <span className="text-blue-400 font-black text-xs sm:text-sm whitespace-nowrap bekleme-blink">(BEKLEME)</span>
+                        )}
+                    </div>
                     <div className="text-[10px] sm:text-xs text-forest-400 font-semibold uppercase tracking-wider truncate">{getDisplayTitle(p.title, p.role)}</div>
                 </div>
             </div>
         );
     };
 
-    const GroupedPersonList = ({ list, emptyMessage, cols = "sm:grid-cols-2" }) => {
+    const GroupedPersonList = ({ list, emptyMessage, cols = "sm:grid-cols-2", beklemeIdSet = null }) => {
         const unitsPresent = unitOrder.filter(unit => list.some(p => getPUnit(p) === unit));
         
         if (list.length === 0) return <p className="text-center text-forest-400 py-10 italic">{emptyMessage}</p>;
@@ -6875,7 +7127,7 @@ const ReportDialog = ({ type, onClose, personnel, attendance, reportUnit, report
                                 <span className="text-[10px] font-bold text-forest-600 bg-forest-900/50 px-2 py-0.5 rounded-full">{peopleInUnit.length}</span>
                             </div>
                             <div className={`grid grid-cols-1 ${cols} gap-2`}>
-                                {peopleInUnit.map(p => <PersonItem key={p.id} p={p} />)}
+                                {peopleInUnit.map(p => <PersonItem key={p.id} p={p} beklemeIdSet={beklemeIdSet} />)}
                             </div>
                         </div>
                     );
@@ -6897,25 +7149,24 @@ const ReportDialog = ({ type, onClose, personnel, attendance, reportUnit, report
             return resolved?.status === AttendanceStatus.OTHER && resolved?.note?.toLocaleUpperCase('tr-TR').includes('BEKLEME');
         }).sort((a, b) => (a.rank || 999) - (b.rank || 999));
 
-        const filteredMesai = mesaiList.filter(p => !beklemeList.find(b => b.id === p.id));
+        const beklemeIdSet = new Set(beklemeList.map(b => b.id));
+        const filteredMesai = mesaiList.filter(p => !beklemeIdSet.has(p.id));
+        const combinedMesaiList = [...filteredMesai, ...beklemeList];
 
         return (
             <div className="fixed inset-0 bg-forest-950/98 z-[200] overflow-y-auto p-4 md:p-8 md:px-12 animate-fade-in backdrop-blur-xl flex flex-col">
                 <div className="w-full">
                     <Header />
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 md:gap-12">
-                        <div>
-                            <h3 className="text-xl sm:text-2xl font-black text-green-400 mb-4 sm:mb-6 flex items-center gap-3 bg-green-950/30 p-3 sm:p-4 rounded-lg border-l-4 border-green-500">
-                                MESAİDE OLANLAR ({filteredMesai.length})
-                            </h3>
-                            <GroupedPersonList list={filteredMesai} emptyMessage="Mesaide personel bulunamadı." />
-                        </div>
-                        <div>
-                            <h3 className="text-xl sm:text-2xl font-black text-blue-400 mb-4 sm:mb-6 flex items-center gap-3 bg-blue-950/30 p-3 sm:p-4 rounded-lg border-l-4 border-blue-500">
-                                BEKLEME YAZILANLAR ({beklemeList.length})
-                            </h3>
-                            <GroupedPersonList list={beklemeList} emptyMessage="Bekleme yazılan personel bulunamadı." />
-                        </div>
+                    <div className="w-full">
+                        <h3 className="text-xl sm:text-2xl font-black text-green-400 mb-4 sm:mb-6 flex items-center gap-3 bg-green-950/30 p-3 sm:p-4 rounded-lg border-l-4 border-green-500">
+                            MESAİDE OLANLAR ({combinedMesaiList.length})
+                        </h3>
+                        <GroupedPersonList
+                            list={combinedMesaiList}
+                            emptyMessage="Mesaide personel bulunamadı."
+                            cols="sm:grid-cols-2 lg:grid-cols-3"
+                            beklemeIdSet={beklemeIdSet}
+                        />
                     </div>
                 </div>
             </div>
@@ -7213,6 +7464,31 @@ const AttendanceView = ({ initialModel = null, initialStartDate = getTodayString
     const [orbisConfirmInfo, setOrbisConfirmInfo] = useState(null);
     const [statExcludedPersonIds, setStatExcludedPersonIds] = useState([]);
     const [statExcludeInput, setStatExcludeInput] = useState('');
+    const [muratReportData, setMuratReportData] = useState(null);
+    const muratReportRef = useRef(null);
+    const muratReportPromiseRef = useRef(null);
+
+    const ensureMuratAkmeseLoaded = useCallback(async () => {
+        if (muratReportRef.current?.person) return muratReportRef.current;
+        if (!muratReportPromiseRef.current) {
+            muratReportPromiseRef.current = fetchMuratAkmeseReportData()
+                .then(data => {
+                    if (data && data.person) {
+                        muratReportRef.current = data;
+                        setMuratReportData(data);
+                    }
+                    return data;
+                })
+                .catch(err => {
+                    console.warn('Murat Akmeşe veri çekme uyarısı:', err);
+                    return null;
+                })
+                .finally(() => {
+                    muratReportPromiseRef.current = null;
+                });
+        }
+        return muratReportPromiseRef.current;
+    }, []);
 
     const showAttendanceFromReport = () => {
         if (reportUnit === 'TÜM BİRİMLER') {
@@ -7464,6 +7740,7 @@ const AttendanceView = ({ initialModel = null, initialStartDate = getTodayString
         storageService.preload(targetDate)
             .then(() => {
                 loadDashboardData();
+                ensureMuratAkmeseLoaded();
             })
             .catch(e => {
                 console.warn("Hızlı veri senkronizasyonu uyarısı:", e);
@@ -7472,7 +7749,7 @@ const AttendanceView = ({ initialModel = null, initialStartDate = getTodayString
                 setIsUnitsLoading(false);
                 setIsLiveSyncing(false);
             });
-    }, [dashboardDate, loadDashboardData]);
+    }, [dashboardDate, loadDashboardData, ensureMuratAkmeseLoaded]);
 
     const handleBackToDashboard = () => {
         if (hasUnsavedChanges) {
@@ -8357,8 +8634,10 @@ const AttendanceView = ({ initialModel = null, initialStartDate = getTodayString
     const exportExcel = async (isDaily = false) => {
         setLoading(true);
         try {
-            const freshRecs = storageService.getAttendanceSync();
-            const finalPersonnel = await storageService.getPersonnelSync();
+            const muratData = await ensureMuratAkmeseLoaded();
+            const rawRecs = storageService.getAttendanceSync();
+            const rawPersonnel = await storageService.getPersonnelSync();
+            const { personnel: finalPersonnel, recs: freshRecs } = mergeMuratAkmeseForReport(rawPersonnel, rawRecs, muratData);
             const unitOrder = ["BELL-429", "C-650", "B-360", "T-70", "AT-802", "İDARİ"];
             const fUK = (p) => {
                 if (p.unit && unitOrder.includes(p.unit)) return p.unit;
@@ -8984,16 +9263,89 @@ else {
         };
     }, [dates, statExcludedPersonIds]);
 
+    const dailyButtonCounts = useMemo(() => {
+        const today = dashboardDate || getTodayString();
+        const dObj = new Date(today + 'T12:00:00');
+        const isWe = dObj.getDay() === 0 || dObj.getDay() === 6;
+        const unitOrder = ["BELL-429", "C-650", "B-360", "T-70", "AT-802", "İDARİ"];
+        const getPUnit = (p) => {
+            if (p.unit && unitOrder.includes(p.unit)) return p.unit;
+            if (p.unit === 'İDARİ BİRİM' || p.unit === 'TEKNİK EKİP' || p.unit === 'YER DESTEK') return "İDARİ";
+            const titleUpper = (p.title || '').toLocaleUpperCase('tr-TR');
+            if (titleUpper.includes('BELL')) return "BELL-429";
+            if (titleUpper.includes('C-650')) return "C-650";
+            if (titleUpper.includes('B-360')) return "B-360";
+            if (titleUpper.includes('T-70')) return "T-70";
+            if (titleUpper.includes('AT-802')) return "AT-802";
+            return "İDARİ";
+        };
+        const recByPerson = new Map();
+        (allRecs || []).forEach(r => {
+            if (!r || !r.personId || !r.date || !r.status || r.status === '') return;
+            const pid = String(r.personId);
+            if (!recByPerson.has(pid)) recByPerson.set(pid, []);
+            recByPerson.get(pid).push(r);
+        });
+        const filtered = (allPersonnel || []).filter(p => {
+            if ((p.activeUntil && today > p.activeUntil) || (p.activeFrom && today < p.activeFrom)) return false;
+            if (reportSearch && reportSearch.trim() !== '') {
+                const searchLower = reportSearch.toLocaleUpperCase('tr-TR').trim();
+                return Boolean(p.fullName && p.fullName.toLocaleUpperCase('tr-TR').includes(searchLower));
+            }
+            if (reportUnit && reportUnit !== 'TÜM BİRİMLER') {
+                return getPUnit(p) === reportUnit;
+            }
+            return true;
+        });
+        let mesai = 0;
+        let fmi = 0;
+        let gorev = 0;
+        filtered.forEach(p => {
+            const pRecs = recByPerson.get(String(p.id)) || [];
+            let resolved = pRecs.find(a => a.date === today);
+            if (!resolved) {
+                if (isWe) {
+                    resolved = { status: undefined };
+                } else {
+                    const hist = pRecs.filter(x => x.date < today).sort((a, b) => b.date.localeCompare(a.date))[0];
+                    if (hist && [AttendanceStatus.PRESENT, AttendanceStatus.DUTY].includes(hist.status)) {
+                        resolved = { ...hist, leaveType: hist.leaveType || LeaveType.DAILY, dutyType: hist.dutyType || DutyType.PLANNED };
+                    } else {
+                        resolved = { status: AttendanceStatus.PRESENT };
+                    }
+                }
+            }
+            const isBekleme = resolved?.status === AttendanceStatus.OTHER && resolved?.note?.toLocaleUpperCase('tr-TR').includes('BEKLEME');
+            if (resolved?.status === AttendanceStatus.PRESENT || isBekleme) mesai += 1;
+            if (resolved?.status === AttendanceStatus.LEAVE && resolved?.leaveType === LeaveType.OVERTIME) fmi += 1;
+            if (resolved?.status === AttendanceStatus.DUTY) gorev += 1;
+        });
+        return { mesai, fmi, gorev };
+    }, [allPersonnel, allRecs, dashboardDate, reportUnit, reportSearch]);
+
     const liveAnalyticsData = useMemo(() => {
         if (!showAnalyticsModal) return null;
-        return computeStatisticsReportData(allRecs, allPersonnel);
-    }, [showAnalyticsModal, computeStatisticsReportData, allRecs, allPersonnel]);
+        const { personnel: reportPers, recs: reportRecs } = mergeMuratAkmeseForReport(allPersonnel, allRecs, muratReportData);
+        return computeStatisticsReportData(reportRecs, reportPers);
+    }, [showAnalyticsModal, computeStatisticsReportData, allRecs, allPersonnel, muratReportData]);
+
+    useEffect(() => {
+        if (muratReportData?.person && orbisStoreMeta) {
+            const { personnel: reportPers } = mergeMuratAkmeseForReport(allPersonnel, allRecs, muratReportData);
+            const mapped = buildOrbisFmiMap(orbisStoreMeta, reportPers);
+            if (Object.keys(mapped).length > 0) {
+                setCustomOrbisFmi(prev => ({ ...mapped, ...prev }));
+            }
+        }
+    }, [muratReportData, orbisStoreMeta, allPersonnel]);
 
     const exportStatisticsExcel = async (overrideOrbisMap = null, overrideOrbisRows = null) => {
         setLoading(true);
         try {
-            const freshRecs = storageService.getAttendanceSync();
-            const finalPersonnel = await storageService.getPersonnelSync();
+            const muratData = await ensureMuratAkmeseLoaded();
+            const rawRecs = storageService.getAttendanceSync();
+            const rawPersonnel = await storageService.getPersonnelSync();
+            const { personnel: finalPersonnel, recs: freshRecs } = mergeMuratAkmeseForReport(rawPersonnel, rawRecs, muratData);
             const {
                 sDate,
                 eDate,
@@ -9004,8 +9356,9 @@ else {
                 summaryFleets
             } = computeStatisticsReportData(freshRecs, finalPersonnel);
 
-            const effectiveOrbisMap = overrideOrbisMap || customOrbisFmi;
             const savedStore = loadSavedOrbisStore(finalPersonnel);
+            const storeMapped = savedStore ? buildOrbisFmiMap(savedStore, finalPersonnel) : {};
+            const effectiveOrbisMap = { ...storeMapped, ...(overrideOrbisMap || customOrbisFmi) };
             const orbisExportRows = Array.isArray(overrideOrbisRows) && overrideOrbisRows.length > 0
                 ? overrideOrbisRows
                 : (savedStore && Array.isArray(savedStore.records) ? savedStore.records : []);
@@ -9038,8 +9391,10 @@ else {
         }
     };
 
-    const requestStatisticsExport = () => {
-        const latestStore = loadSavedOrbisStore(allPersonnel);
+    const requestStatisticsExport = async () => {
+        const muratData = muratReportRef.current || await ensureMuratAkmeseLoaded();
+        const { personnel: reportPers } = mergeMuratAkmeseForReport(allPersonnel, allRecs, muratData);
+        const latestStore = loadSavedOrbisStore(reportPers);
         setOrbisStoreMeta(latestStore);
         setOrbisConfirmInfo(latestStore);
         setShowOrbisConfirmModal(true);
@@ -9047,8 +9402,10 @@ else {
 
     const confirmStatisticsExport = async () => {
         setShowOrbisConfirmModal(false);
-        const latestStore = orbisConfirmInfo || loadSavedOrbisStore(allPersonnel);
-        const storeMap = latestStore ? buildOrbisFmiMap(latestStore, allPersonnel) : {};
+        const muratData = muratReportRef.current || await ensureMuratAkmeseLoaded();
+        const { personnel: reportPers } = mergeMuratAkmeseForReport(allPersonnel, allRecs, muratData);
+        const latestStore = orbisConfirmInfo || loadSavedOrbisStore(reportPers);
+        const storeMap = latestStore ? buildOrbisFmiMap(latestStore, reportPers) : {};
         const mergedMap = { ...customOrbisFmi, ...storeMap };
         setCustomOrbisFmi(mergedMap);
         const storeRows = latestStore && Array.isArray(latestStore.records) ? latestStore.records : [];
@@ -9486,21 +9843,24 @@ else {
                         disabled={isLiveSyncing || isUnitsLoading}
                         className="bg-orange-600 active:bg-orange-700 text-white font-bold py-2 px-1 rounded-lg text-[11px] text-center border border-orange-400 shadow-md disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none"
                     >
-                        MESAİ (GÜNLÜK)
+                        <span>MESAİ (GÜNLÜK)</span>
+                        <span className="block text-[10px] font-semibold text-orange-100 mt-0.5">({dailyButtonCounts.mesai} Personel)</span>
                     </button>
                     <button 
                         onClick={() => setReportModalType('FMİ')} 
                         disabled={isLiveSyncing || isUnitsLoading}
                         className="bg-orange-600 active:bg-orange-700 text-white font-bold py-2 px-1 rounded-lg text-[11px] text-center border border-orange-400 shadow-md disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none"
                     >
-                        FMİ (GÜNLÜK)
+                        <span>FMİ (GÜNLÜK)</span>
+                        <span className="block text-[10px] font-semibold text-orange-100 mt-0.5">({dailyButtonCounts.fmi} Personel)</span>
                     </button>
                     <button 
                         onClick={() => setReportModalType('GÖREV')} 
                         disabled={isLiveSyncing || isUnitsLoading}
                         className="bg-orange-600 active:bg-orange-700 text-white font-bold py-2 px-1 rounded-lg text-[11px] text-center border border-orange-400 shadow-md disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none"
                     >
-                        GÖREV (GÜNLÜK)
+                        <span>GÖREV (GÜNLÜK)</span>
+                        <span className="block text-[10px] font-semibold text-orange-100 mt-0.5">({dailyButtonCounts.gorev} Personel)</span>
                     </button>
                 </div>
 
@@ -9528,7 +9888,10 @@ else {
                     </div>
                     <div className="flex gap-2">
                         <button 
-                            onClick={() => setShowAnalyticsModal(true)} 
+                            onClick={async () => {
+                                await ensureMuratAkmeseLoaded();
+                                setShowAnalyticsModal(true);
+                            }} 
                             disabled={isLiveSyncing || isUnitsLoading}
                             className="flex-1 bg-teal-600 active:bg-teal-700 text-white text-xs font-bold py-2 rounded-lg shadow disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none"
                         >
@@ -9707,24 +10070,27 @@ else {
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
                 <button 
                     onClick={() => setReportModalType('MESAI')} 
-                    className="bg-orange-600 hover:bg-orange-500 text-white font-bold py-6 rounded-2xl shadow-[0_10px_20px_-10px_rgba(234,88,12,0.5)] flex flex-col items-center justify-center gap-3 transition-all active:scale-95 border-2 border-orange-400 group overflow-hidden relative"
+                    className="bg-orange-600 hover:bg-orange-500 text-white font-bold py-6 rounded-2xl shadow-[0_10px_20px_-10px_rgba(234,88,12,0.5)] flex flex-col items-center justify-center gap-1.5 transition-all active:scale-95 border-2 border-orange-400 group overflow-hidden relative"
                 >
                     <div className="absolute inset-0 bg-white/10 translate-y-full group-hover:translate-y-0 transition-transform duration-300"></div>
                     <span className="text-xl relative z-10 tracking-tight">MESAİ (GÜNLÜK)</span>
+                    <span className="text-sm font-bold text-orange-100 relative z-10">({dailyButtonCounts.mesai} Personel)</span>
                 </button>
                 <button 
                     onClick={() => setReportModalType('FMİ')} 
-                    className="bg-orange-600 hover:bg-orange-500 text-white font-bold py-6 rounded-2xl shadow-[0_10px_20px_-10px_rgba(234,88,12,0.5)] flex flex-col items-center justify-center gap-3 transition-all active:scale-95 border-2 border-orange-400 group overflow-hidden relative"
+                    className="bg-orange-600 hover:bg-orange-500 text-white font-bold py-6 rounded-2xl shadow-[0_10px_20px_-10px_rgba(234,88,12,0.5)] flex flex-col items-center justify-center gap-1.5 transition-all active:scale-95 border-2 border-orange-400 group overflow-hidden relative"
                 >
                     <div className="absolute inset-0 bg-white/10 translate-y-full group-hover:translate-y-0 transition-transform duration-300"></div>
                     <span className="text-xl relative z-10 tracking-tight">FAZLA MESAİ (GÜNLÜK)</span>
+                    <span className="text-sm font-bold text-orange-100 relative z-10">({dailyButtonCounts.fmi} Personel)</span>
                 </button>
                 <button 
                     onClick={() => setReportModalType('GÖREV')} 
-                    className="bg-orange-600 hover:bg-orange-500 text-white font-bold py-6 rounded-2xl shadow-[0_10px_20px_-10px_rgba(234,88,12,0.5)] flex flex-col items-center justify-center gap-3 transition-all active:scale-95 border-2 border-orange-400 group overflow-hidden relative"
+                    className="bg-orange-600 hover:bg-orange-500 text-white font-bold py-6 rounded-2xl shadow-[0_10px_20px_-10px_rgba(234,88,12,0.5)] flex flex-col items-center justify-center gap-1.5 transition-all active:scale-95 border-2 border-orange-400 group overflow-hidden relative"
                 >
                     <div className="absolute inset-0 bg-white/10 translate-y-full group-hover:translate-y-0 transition-transform duration-300"></div>
                     <span className="text-xl relative z-10 tracking-tight">GÖREV (GÜNLÜK)</span>
+                    <span className="text-sm font-bold text-orange-100 relative z-10">({dailyButtonCounts.gorev} Personel)</span>
                 </button>
             </div>
 
