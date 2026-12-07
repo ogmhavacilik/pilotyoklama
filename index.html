@@ -142,10 +142,291 @@
             UNPLANNED: 'Plansız'
         };
 
-        const YONETIM_NAMES = ["MEHMET SEFA YÜCEDAĞ", "TEZCAN GÜZER", "ALPER ÖZMETİN" ,"MURAT AKMEŞE"];
+        const INITIAL_YONETIM_NAMES = ["MEHMET SEFA YÜCEDAĞ", "TEZCAN GÜZER", "ALPER ÖZMETİN", "MURAT AKMEŞE"];
 
-        const GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbw4wi3NBWUfH7apbpqKD3LklepDehUe0QmRxemmChECXtkPgbAwZWU4Ifkn8W5lJ6lc/exec"; 
-        const EXTERNAL_MURAT_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbweJhNSVq6dU_p2poVTpDYVr2z0f01jmnce1x39FArXA197m3qtUIr8em4TQ4rLFHgZ/exec";
+        const normTrKeyUnit_ = (str) => String(str || '')
+            .replace(/\u0130/g, 'I').replace(/i/g, 'I').replace(/ı/g, 'I').replace(/İ/g, 'I')
+            .replace(/Ş/g, 'S').replace(/ş/g, 'S')
+            .replace(/Ğ/g, 'G').replace(/ğ/g, 'G')
+            .replace(/Ü/g, 'U').replace(/ü/g, 'U')
+            .replace(/Ö/g, 'O').replace(/ö/g, 'O')
+            .replace(/Ç/g, 'C').replace(/ç/g, 'C')
+            .toUpperCase()
+            .replace(/\s+/g, ' ')
+            .trim();
+
+        const isInitialYonetimName = (fullName) => {
+            const norm = normTrKeyUnit_(fullName);
+            if (!norm) return false;
+            return INITIAL_YONETIM_NAMES.some(n => normTrKeyUnit_(n) === norm);
+        };
+
+        const normalizePersonnelUnitValue = (val) => {
+            const raw = String(val || '').trim();
+            if (!raw) return '';
+            const asc = normTrKeyUnit_(raw);
+            if (asc === 'YONETIM') return 'YÖNETİM';
+            if (asc === 'IDARI' || asc === 'IDARI BIRIM') return 'İDARİ';
+            if (asc === 'TEKNIK EKIP') return 'TEKNİK EKİP';
+            if (asc === 'YER DESTEK') return 'YER DESTEK';
+            if (asc === 'BELL-429' || asc === 'BELL429') return 'BELL-429';
+            if (asc === 'C-650' || asc === 'C650') return 'C-650';
+            if (asc === 'B-360' || asc === 'B360') return 'B-360';
+            if (asc === 'T-70' || asc === 'T70') return 'T-70';
+            if (asc === 'AT-802' || asc === 'AT802') return 'AT-802';
+            return raw.toLocaleUpperCase('tr-TR');
+        };
+
+        const extractPersonnelUnitRaw = (p) => {
+            if (!p || typeof p !== 'object') return '';
+            const direct = p.unit || p.UNIT || p.birimi || p['BİRİMİ'] || p['bi̇ri̇mi̇'] || p.birim || p['BİRİM'];
+            if (direct !== undefined && direct !== null && String(direct).trim() !== '') {
+                return normalizePersonnelUnitValue(direct);
+            }
+            const foundKey = Object.keys(p).find(k => {
+                const asc = normTrKeyUnit_(k).replace(/[^A-Z]/g, '');
+                return asc === 'BIRIMI' || asc === 'BIRIM' || asc === 'UNIT';
+            });
+            return foundKey && p[foundKey] ? normalizePersonnelUnitValue(p[foundKey]) : '';
+        };
+
+        const inferInitialPilotUnit = (p) => {
+            if (!p) return 'İDARİ';
+            if (isInitialYonetimName(p.fullName || p.FULL_NAME)) return 'YÖNETİM';
+            const titleUpper = String(p.title || p.TITLE || '').toLocaleUpperCase('tr-TR');
+            if (titleUpper.includes('BELL')) return 'BELL-429';
+            if (titleUpper.includes('C-650') || titleUpper.includes('C650')) return 'C-650';
+            if (titleUpper.includes('B-360') || titleUpper.includes('B360')) return 'B-360';
+            if (titleUpper.includes('T-70') || titleUpper.includes('T70')) return 'T-70';
+            if (titleUpper.includes('AT-802') || titleUpper.includes('AT802')) return 'AT-802';
+            return 'İDARİ';
+        };
+
+        const getEffectivePilotUnit = (p) => {
+            const explicit = extractPersonnelUnitRaw(p);
+            if (explicit) return explicit;
+            return inferInitialPilotUnit(p);
+        };
+
+        const computeUpdatedTitleForUnit = (currentTitle, currentRole, nextUnitRaw) => {
+            const nextUnit = normalizePersonnelUnitValue(nextUnitRaw);
+            const curTitle = String(currentTitle || '').trim();
+            const titleUpper = curTitle.toLocaleUpperCase('tr-TR');
+            const aircraftModels = ['BELL-429', 'C-650', 'B-360', 'T-70', 'AT-802'];
+
+            if (aircraftModels.includes(nextUnit)) {
+                if (titleUpper.includes('PİLOT') || titleUpper.includes('PILOT') || currentRole === Role.PILOT) {
+                    return { title: `${nextUnit} PİLOT`, role: Role.PILOT };
+                }
+                if (titleUpper.includes('TEKNİSYEN') || titleUpper.includes('TEKNİKER') || currentRole === Role.TECHNICIAN) {
+                    return { title: `${nextUnit} TEKNİSYEN`, role: Role.TECHNICIAN };
+                }
+                if (!curTitle || titleUpper.includes('MEMUR') || titleUpper.includes('İŞÇİ') || titleUpper.includes('MÜHENDİS') || titleUpper === 'YÖNETİM') {
+                    return { title: `${nextUnit} PİLOT`, role: Role.PILOT };
+                }
+                const stripped = curTitle.replace(/^(BELL-?429|C-?650|B-?360|T-?70|AT-?802)\s*/i, '').trim();
+                return { title: `${nextUnit} ${stripped || 'PİLOT'}`.trim(), role: currentRole || Role.PILOT };
+            }
+            if (nextUnit === 'TEKNİK EKİP') {
+                if (titleUpper === 'UÇAK TEKNİSYENİ' || titleUpper === 'UÇAK TEKNİKERİ' || titleUpper === 'MÜHENDİS') {
+                    return { title: curTitle, role: Role.TECHNICIAN };
+                }
+                if (titleUpper.includes('TEKNİKER')) return { title: 'UÇAK TEKNİKERİ', role: Role.TECHNICIAN };
+                if (titleUpper.includes('MÜHENDİS')) return { title: 'MÜHENDİS', role: Role.TECHNICIAN };
+                return { title: 'UÇAK TEKNİSYENİ', role: Role.TECHNICIAN };
+            }
+            if (nextUnit === 'YER DESTEK' || nextUnit === 'İDARİ') {
+                if (titleUpper === 'DESTEK MEMUR' || titleUpper === 'DESTEK MEMUR(ŞÖFÖR)' || titleUpper === 'İŞÇİ' || titleUpper === 'MÜHENDİS') {
+                    return { title: curTitle, role: currentRole || Role.OTHER };
+                }
+                if (titleUpper.includes('ŞÖFÖR')) return { title: 'DESTEK MEMUR(ŞÖFÖR)', role: Role.DRIVER };
+                if (titleUpper.includes('İŞÇİ')) return { title: 'İŞÇİ', role: Role.CLEANING };
+                return { title: 'DESTEK MEMUR', role: Role.OTHER };
+            }
+            if (nextUnit === 'YÖNETİM') {
+                return { title: curTitle || 'YÖNETİM', role: currentRole || Role.PILOT };
+            }
+            return { title: curTitle, role: currentRole };
+        };
+
+        const extractBakimSubeAktarmaRaw = (p) => {
+            if (!p || typeof p !== 'object') return '';
+            const direct = p.bakimSubeAktarma || p['BAKIM ŞUBE AKTARMA'] || p['BAKIM SUBE AKTARMA'];
+            if (direct !== undefined && direct !== null && String(direct).trim() !== '') {
+                return String(direct).trim();
+            }
+            const foundKey = Object.keys(p).find(k => {
+                const asc = normTrKeyUnit_(k).replace(/[^A-Z0-9]/g, '');
+                return asc === 'BAKIMSUBEAKTARMA' || asc === 'BAKIMSUBEAKTARIM';
+            });
+            return foundKey && p[foundKey] ? String(p[foundKey]).trim() : '';
+        };
+
+        const parseBakimSubeAktarma = (val) => {
+            const raw = String(val || '').trim();
+            if (!raw) return { isTransferred: false, transferDate: '', raw: '' };
+            const asc = normTrKeyUnit_(raw);
+            let transferDate = '';
+            const mIso = raw.match(/(\d{4})[\-\.\/](\d{1,2})[\-\.\/](\d{1,2})/);
+            const mDot = raw.match(/(\d{1,2})[\.\/\-](\d{1,2})[\.\/\-](\d{4})/);
+            if (mIso) {
+                transferDate = `${mIso[1]}-${mIso[2].padStart(2, '0')}-${mIso[3].padStart(2, '0')}`;
+            } else if (mDot) {
+                transferDate = `${mDot[3]}-${mDot[2].padStart(2, '0')}-${mDot[1].padStart(2, '0')}`;
+            }
+            const isTransferred = asc.includes('AKTARMA') || asc.includes('BAKIM SUBE') || Boolean(transferDate);
+            return { isTransferred, transferDate, raw };
+        };
+
+        const isTransferredOutOnDate = (p, dateStr) => {
+            const info = parseBakimSubeAktarma(p?.bakimSubeAktarma !== undefined ? p.bakimSubeAktarma : extractBakimSubeAktarmaRaw(p));
+            if (!info.isTransferred) return false;
+            if (!info.transferDate) return true;
+            const d = normalizeDate(dateStr) || getTodayString();
+            return d >= info.transferDate;
+        };
+
+        const isTransferredOutForRange = (p, rangeStart, rangeEnd) => {
+            const info = parseBakimSubeAktarma(p?.bakimSubeAktarma !== undefined ? p.bakimSubeAktarma : extractBakimSubeAktarmaRaw(p));
+            if (!info.isTransferred) return false;
+            if (!info.transferDate) return true;
+            const s = normalizeDate(rangeStart) || getTodayString();
+            const e = normalizeDate(rangeEnd) || s;
+            return s >= info.transferDate && e >= info.transferDate;
+        };
+
+        const extractBirimSirasiRaw = (p) => {
+            if (!p || typeof p !== 'object') return '';
+            const direct = p.birimSirasi !== undefined ? p.birimSirasi : (p['BİRİM SIRASI'] !== undefined ? p['BİRİM SIRASI'] : (p['BIRIM SIRASI'] !== undefined ? p['BIRIM SIRASI'] : p.birim_sirasi));
+            if (direct !== undefined && direct !== null && String(direct).trim() !== '') {
+                const n = Number(String(direct).trim());
+                return (!isNaN(n) && n > 0) ? Math.floor(n) : '';
+            }
+            const foundKey = Object.keys(p).find(k => {
+                const asc = normTrKeyUnit_(k).replace(/[^A-Z0-9]/g, '');
+                return asc === 'BIRIMSIRASI' || asc === 'UNITSIRASI' || asc === 'UNITORDER';
+            });
+            if (foundKey && p[foundKey] !== undefined && p[foundKey] !== null && String(p[foundKey]).trim() !== '') {
+                const n = Number(String(p[foundKey]).trim());
+                return (!isNaN(n) && n > 0) ? Math.floor(n) : '';
+            }
+            return '';
+        };
+
+        const getBirimSirasiNum = (p) => {
+            const v = extractBirimSirasiRaw(p);
+            return (typeof v === 'number' && v > 0) ? v : 999999;
+        };
+
+        const compareByBirimSirasi = (a, b) => {
+            const oa = getBirimSirasiNum(a);
+            const ob = getBirimSirasiNum(b);
+            if (oa !== ob) return oa - ob;
+            return (Number(a?.rank) || 999) - (Number(b?.rank) || 999);
+        };
+
+        const isPilotRoleTitle_ = (p) => p && (p.role === Role.PILOT || (p.title && String(p.title).toLocaleUpperCase('tr-TR').includes('PİLOT')));
+
+        const backfillUnitOrders = (list, getUnitFn) => {
+            const items = Array.isArray(list) ? list.map(p => ({ ...p })) : [];
+            const byUnit = new Map();
+            items.forEach((p, idx) => {
+                const u = getUnitFn(p) || 'GENEL';
+                if (!byUnit.has(u)) byUnit.set(u, []);
+                byUnit.get(u).push({ p, idx });
+            });
+            let changed = false;
+            byUnit.forEach(group => {
+                let maxOrder = 0;
+                const missing = [];
+                group.forEach(({ p, idx }) => {
+                    const ex = extractBirimSirasiRaw(p);
+                    if (ex !== '') {
+                        items[idx].birimSirasi = ex;
+                        if (ex > maxOrder) maxOrder = ex;
+                    } else {
+                        missing.push({ p, idx });
+                    }
+                });
+                if (missing.length > 0) {
+                    missing.sort((a, b) => {
+                        const pa = isPilotRoleTitle_(a.p) ? 0 : 1;
+                        const pb = isPilotRoleTitle_(b.p) ? 0 : 1;
+                        if (pa !== pb) return pa - pb;
+                        return (Number(a.p.rank) || 999) - (Number(b.p.rank) || 999);
+                    });
+                    missing.forEach(({ idx }) => {
+                        maxOrder += 1;
+                        items[idx].birimSirasi = maxOrder;
+                        changed = true;
+                    });
+                }
+            });
+            return { list: items, changed };
+        };
+
+        const reorderPersonListStep = (list, index, direction) => {
+            const next = [...list];
+            if (direction === 'up' && index > 0) {
+                [next[index], next[index - 1]] = [next[index - 1], next[index]];
+                return { list: next, newIndex: index - 1 };
+            }
+            if (direction === 'down' && index < next.length - 1) {
+                [next[index], next[index + 1]] = [next[index + 1], next[index]];
+                return { list: next, newIndex: index + 1 };
+            }
+            return { list: next, newIndex: index };
+        };
+
+        const reorderPersonListToRank = (list, personId, targetRankRaw) => {
+            const curIdx = list.findIndex(p => String(p.id) === String(personId));
+            if (curIdx === -1) return { list, newIndex: -1 };
+            const n = parseInt(String(targetRankRaw).trim(), 10);
+            if (isNaN(n)) return { list, newIndex: curIdx };
+            const clampedIdx = Math.max(0, Math.min(list.length - 1, n - 1));
+            if (clampedIdx === curIdx) return { list, newIndex: curIdx };
+            const next = [...list];
+            const [item] = next.splice(curIdx, 1);
+            next.splice(clampedIdx, 0, item);
+            return { list: next, newIndex: clampedIdx };
+        };
+
+        const buildGlobalListWithUnitOrder = (allList, orderedUnitPeople) => {
+            const posMap = new Map();
+            (orderedUnitPeople || []).forEach((p, idx) => {
+                posMap.set(String(p.id), idx + 1);
+            });
+            return (allList || []).map(p => {
+                const newOrder = posMap.get(String(p.id));
+                if (newOrder !== undefined) {
+                    return { ...p, birimSirasi: newOrder, 'BİRİM SIRASI': newOrder };
+                }
+                return p;
+            });
+        };
+
+        const withPersistedUnitFields = (p) => {
+            const cleanUnit = normalizePersonnelUnitValue(p.unit || extractPersonnelUnitRaw(p));
+            const aktarmaVal = extractBakimSubeAktarmaRaw(p);
+            const bsVal = extractBirimSirasiRaw(p);
+            return {
+                ...p,
+                unit: cleanUnit,
+                UNIT: cleanUnit,
+                birimi: cleanUnit,
+                'bi̇ri̇mi̇': cleanUnit,
+                'BİRİMİ': cleanUnit,
+                bakimSubeAktarma: aktarmaVal,
+                'BAKIM ŞUBE AKTARMA': aktarmaVal,
+                birimSirasi: bsVal,
+                'BİRİM SIRASI': bsVal,
+                tcNo: p.tcNo || '',
+                'TC NO': p.tcNo || ''
+            };
+        };
+
+        const GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzEuzuROi1G2qvsFgd9rO-8nwUL4EtUibOEYBxwzp6OHZnqe3xsGyGRGvZDXyiZ2iRY/exec"; 
+        const EXTERNAL_MURAT_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxu0cGY6uoQfSlxfgbawGByS2el4Hb_mHbU0I4PATun_IOcrVJO-Sl3SV-SFtSHTk0V/exec";
 
         const postAppsScriptAction = async (url, action, payload = {}, timeoutMs = 15000) => {
             const controller = new AbortController();
@@ -193,25 +474,25 @@
                 photoUrl: fixDriveUrl(rawMurat?.photoUrl || rawMurat?.PHOTO_URL || '')
             };
             const rawAtt = attRes.status === 'fulfilled' && Array.isArray(attRes.value) ? attRes.value : [];
-            const muratRecs = rawAtt
-                .filter(r => String(r.personId || r.PERSON_ID || '').trim() === muratId)
+            const normalizedRemoteAtt = rawAtt
                 .map(r => ({
                     id: String(r.id || r.ID || ''),
-                    personId: muratId,
-                    date: normalizeDate(r.date || r.DATE),
-                    status: normalizeAttendanceStatus(r.status || r.STATUS),
-                    dutyLocation: String(r.dutyLocation || r.DUTY_LOCATION || '').trim(),
-                    dutyLocationDetail: String(r.dutyLocationDetail || r.DUTY_LOCATION_DETAIL || '').trim(),
-                    dutyType: String(r.dutyType || r.DUTY_TYPE || 'Planlı').trim(),
-                    leaveType: String(r.leaveType || r.LEAVE_TYPE || '').trim(),
-                    note: String(r.note || r.NOTE || '').trim(),
+                    personId: String(r.personId !== undefined ? r.personId : (r.PERSON_ID || '')).trim(),
+                    date: normalizeDate(r.date !== undefined ? r.date : r.DATE),
+                    status: normalizeAttendanceStatus(r.status !== undefined ? r.status : r.STATUS),
+                    dutyLocation: String(r.dutyLocation !== undefined ? r.dutyLocation : (r.DUTY_LOCATION || '')).trim(),
+                    dutyLocationDetail: String(r.dutyLocationDetail !== undefined ? r.dutyLocationDetail : (r.DUTY_LOCATION_DETAIL || '')).trim(),
+                    dutyType: String(r.dutyType !== undefined ? r.dutyType : (r.DUTY_TYPE || 'Planlı')).trim(),
+                    leaveType: String(r.leaveType !== undefined ? r.leaveType : (r.LEAVE_TYPE || '')).trim(),
+                    note: String(r.note !== undefined ? r.note : (r.NOTE || '')).trim(),
                     infoNote: String(r.infoNote || r.INFO_NOTE || r.yoklamaBilgiNotu || '').trim()
                 }))
-                .filter(r => r.date && r.status && r.status !== '');
-            return { person: muratPerson, recs: muratRecs };
+                .filter(r => r.personId && r.date && r.status && r.status !== '');
+            const muratRecs = normalizedRemoteAtt.filter(r => r.personId === muratId);
+            return { person: muratPerson, recs: muratRecs, remotePersonnel: rawPersonnelList, remoteAtt: normalizedRemoteAtt };
         };
 
-        const mergeMuratAkmeseForReport = (personnelList, recsList, muratData) => {
+        const mergeMuratAkmeseForReport = (personnelList, recsList, muratData, options = {}) => {
             const basePersonnel = Array.isArray(personnelList) ? personnelList : [];
             const baseRecs = Array.isArray(recsList) ? recsList : [];
             if (!muratData || !muratData.person) {
@@ -222,10 +503,64 @@
                 const n = normalizeTrAsciiKey(p.fullName || '');
                 return String(p.id) !== muratId && !n.includes('MURAT AKMESE');
             });
-            const filteredRecs = baseRecs.filter(r => String(r.personId) !== muratId);
+            let mergedPersonnel = [...filteredPersonnel, muratData.person];
+            let mergedRecs = [
+                ...baseRecs.filter(r => String(r.personId) !== muratId),
+                ...(muratData.recs || [])
+            ];
+
+            if (options.includeTransferredAttendance !== false && Array.isArray(muratData.remotePersonnel) && Array.isArray(muratData.remoteAtt)) {
+                const remoteByName = new Map();
+                const remoteById = new Map();
+                muratData.remotePersonnel.forEach(rp => {
+                    const rpId = String(rp.id || rp.ID || '').trim();
+                    const rpName = normTrKeyUnit_(rp.fullName || rp.FULL_NAME || '');
+                    if (rpName && !remoteByName.has(rpName)) remoteByName.set(rpName, rp);
+                    if (rpId && !remoteById.has(rpId)) remoteById.set(rpId, rp);
+                });
+
+                const remoteAttByPid = new Map();
+                muratData.remoteAtt.forEach(r => {
+                    const pid = String(r.personId || '').trim();
+                    if (!pid) return;
+                    if (!remoteAttByPid.has(pid)) remoteAttByPid.set(pid, []);
+                    remoteAttByPid.get(pid).push(r);
+                });
+
+                const appendedRemoteRecs = [];
+
+                mergedPersonnel.forEach(p => {
+                    if (String(p.id) === muratId || normalizeTrAsciiKey(p.fullName || '').includes('MURAT AKMESE')) return;
+                    const trInfo = parseBakimSubeAktarma(p.bakimSubeAktarma !== undefined ? p.bakimSubeAktarma : extractBakimSubeAktarmaRaw(p));
+                    if (!trInfo.isTransferred) return;
+                    const cutoff = trInfo.transferDate || '0000-01-01';
+                    const remotePerson = remoteByName.get(normTrKeyUnit_(p.fullName)) || remoteById.get(String(p.id).trim());
+                    if (remotePerson) {
+                        const remotePid = String(remotePerson.id || remotePerson.ID || '').trim();
+                        const remRecs = (remoteAttByPid.get(remotePid) || [])
+                            .filter(r => r.date >= cutoff)
+                            .map(r => ({ ...r, personId: String(p.id) }));
+                        appendedRemoteRecs.push(...remRecs);
+                    }
+                });
+
+                if (appendedRemoteRecs.length > 0) {
+                    const existingPilotKeys = new Set(
+                        mergedRecs.map(r => `${String(r.personId)}__${r.date}`)
+                    );
+                    appendedRemoteRecs.forEach(rr => {
+                        const k = `${String(rr.personId)}__${rr.date}`;
+                        if (!existingPilotKeys.has(k)) {
+                            existingPilotKeys.add(k);
+                            mergedRecs.push(rr);
+                        }
+                    });
+                }
+            }
+
             return {
-                personnel: [...filteredPersonnel, muratData.person],
-                recs: [...filteredRecs, ...(muratData.recs || [])]
+                personnel: mergedPersonnel,
+                recs: mergedRecs
             };
         };
 
@@ -3299,33 +3634,27 @@ const storageService = {
 
         memoryCache.preloadPromise = (async () => {
             try {
-                // KULLANICI TALEBİ: docs.google.com/spreadsheets/d/e/.../pub?output=csv üzerinden
-                // "Personel", "Yoklama" ve "Filo" verilerini paralel, doğrudan ve ışık hızında çek
-                const [pRes, yRes, fRes] = await Promise.allSettled([
-                    fetchPublishedCsvSheet('Personel'),
+                // Canlı Personel & Filo (BAKIM ŞUBE AKTARMA anlık görünsün) ve Yoklama verilerini paralel çek
+                const [initRes, yRes, pCsvRes, fCsvRes] = await Promise.allSettled([
+                    apiCall('get_init_data', {}, 20000, 0),
                     fetchPublishedCsvSheet('Yoklama'),
+                    fetchPublishedCsvSheet('Personel'),
                     fetchPublishedCsvSheet('Filo')
                 ]);
 
-                let pData = pRes.status === 'fulfilled' ? pRes.value : null;
+                let pData = (initRes.status === 'fulfilled' && Array.isArray(initRes.value?.personnel) && initRes.value.personnel.length > 0)
+                    ? initRes.value.personnel
+                    : (pCsvRes.status === 'fulfilled' ? pCsvRes.value : null);
+                let fData = (initRes.status === 'fulfilled' && Array.isArray(initRes.value?.aircraft) && initRes.value.aircraft.length > 0)
+                    ? initRes.value.aircraft
+                    : (fCsvRes.status === 'fulfilled' ? fCsvRes.value : null);
                 let yData = yRes.status === 'fulfilled' ? yRes.value : null;
-                let fData = fRes.status === 'fulfilled' ? fRes.value : null;
 
-                // Eğer CSV çekimi başarısız olursa API yedeğini çağır
-                if (!pData || !yData) {
+                if (!yData) {
                     try {
-                        const [initRes, attRes] = await Promise.allSettled([
-                            !pData ? apiCall('get_init_data', {}, 15000, 0) : Promise.resolve(null),
-                            !yData ? apiCall('get_attendance', {}, 20000, 0) : Promise.resolve(null)
-                        ]);
-                        if (!pData && initRes.status === 'fulfilled' && initRes.value?.personnel) {
-                            pData = initRes.value.personnel;
-                        }
-                        if (!fData && initRes.status === 'fulfilled' && initRes.value?.aircraft) {
-                            fData = initRes.value.aircraft;
-                        }
-                        if (!yData && attRes.status === 'fulfilled' && Array.isArray(attRes.value)) {
-                            yData = attRes.value;
+                        const attRes = await apiCall('get_attendance', {}, 20000, 0);
+                        if (Array.isArray(attRes)) {
+                            yData = attRes;
                         }
                     } catch (fallbackErr) {
                         console.warn('API yedek çağrısı atlandı:', fallbackErr.message);
@@ -3347,9 +3676,11 @@ const storageService = {
                 }
 
                 if (pData && Array.isArray(pData) && pData.length > 0) {
+                    let hasMissingUnit = false;
                     let formattedPL = pData.map(p => {
                         let foundTc = p['TC NO'] || p.TC_NO || p.tcNo || p.tc_no || p.TC || p.tcno || p.TcNo || '';
-                        return {
+                        const rawUnit = extractPersonnelUnitRaw(p);
+                        const baseObj = {
                             id: String(p.ID || p.id || ''),
                             rank: Number(p.RANK || p.rank) || 999,
                             fullName: String(p.FULL_NAME || p.fullName || '').trim(),
@@ -3358,22 +3689,41 @@ const storageService = {
                             city: String(p.CITY || p.city || 'Ankara').trim(),
                             activeFrom: normalizeDate(p.ACTIVE_FROM || p.activeFrom || ''),
                             activeUntil: normalizeDate(p.ACTIVE_UNTIL || p.activeUntil || ''),
-                            unit: String(p.UNIT || p.unit || '').trim(),
+                            unit: rawUnit,
                             photoUrl: fixDriveUrl(p.PHOTO_URL || p.photoUrl),
-                            tcNo: String(foundTc).trim()
+                            tcNo: String(foundTc).trim(),
+                            bakimSubeAktarma: extractBakimSubeAktarmaRaw(p),
+                            birimSirasi: extractBirimSirasiRaw(p)
                         };
+                        if (!rawUnit && baseObj.id && baseObj.fullName) {
+                            hasMissingUnit = true;
+                            baseObj.unit = inferInitialPilotUnit(baseObj);
+                        }
+                        return baseObj;
                     }).filter(p => p.id && p.fullName);
 
                     INITIAL_PERSONNEL.forEach(initP => {
                         if (!formattedPL.some(p => p.id === initP.id)) {
-                            formattedPL.push(initP);
+                            hasMissingUnit = true;
+                            formattedPL.push({ ...initP, unit: getEffectivePilotUnit(initP), birimSirasi: '' });
                         }
                     });
                     formattedPL.sort((a, b) => (a.rank || 999) - (b.rank || 999));
+                    const orderFill = backfillUnitOrders(formattedPL, getEffectivePilotUnit);
+                    formattedPL = orderFill.list;
                     memoryCache.personnel = formattedPL;
                     fastCache.set('personnel', formattedPL);
+
+                    if ((hasMissingUnit || orderFill.changed) && formattedPL.length > 0 && !memoryCache.unitBackfillDone) {
+                        memoryCache.unitBackfillDone = true;
+                        apiCall('save_personnel', { personnel: formattedPL.map(withPersistedUnitFields) }, 60000)
+                            .catch(err => console.warn('İlk birim/sıra sütunu eşitlemesi arka plan uyarısı:', err?.message || err));
+                    }
                 } else if (!memoryCache.personnel) {
-                    memoryCache.personnel = fastCache.get('personnel', INITIAL_PERSONNEL);
+                    memoryCache.personnel = backfillUnitOrders(
+                        fastCache.get('personnel', INITIAL_PERSONNEL).map(p => ({ ...p, unit: getEffectivePilotUnit(p) })),
+                        getEffectivePilotUnit
+                    ).list;
                 }
 
                 if (yData && Array.isArray(yData) && yData.length > 0) {
@@ -3429,9 +3779,13 @@ const storageService = {
         return memoryCache.personnel || INITIAL_PERSONNEL;
     },
     savePersonnel: async (data) => {
-        memoryCache.personnel = data;
-        fastCache.set('personnel', data);
-        await apiCall('save_personnel', { personnel: data }, 60000);
+        const cleanList = (data || []).map(p => ({
+            ...p,
+            unit: normalizePersonnelUnitValue(p.unit || extractPersonnelUnitRaw(p))
+        }));
+        memoryCache.personnel = cleanList;
+        fastCache.set('personnel', cleanList);
+        await apiCall('save_personnel', { personnel: cleanList.map(withPersistedUnitFields) }, 60000);
     },
     getAttendance: async () => {
         return memoryCache.attendance || [];
@@ -4023,11 +4377,16 @@ const AdminPanel = ({ onLogout }) => {
     };
 
     const uniqueModels = useMemo(() => {
-        const excluded = ['YÖNETİM', 'TEKNİK EKİP', 'YER DESTEK', 'TEKNİK EKİP VE DESTEK', 'İDARİ BİRİM'];
+        const excluded = ['TEKNİK EKİP', 'YER DESTEK', 'TEKNİK EKİP VE DESTEK', 'İDARİ BİRİM'];
         const models = [...new Set(acList.map(a => a.model))].filter(m => m && m.length > 1 && !excluded.includes(m));
         if (!models.includes('İDARİ')) models.push('İDARİ');
+        if (!models.includes('YÖNETİM')) models.push('YÖNETİM');
+        (plList || []).forEach(p => {
+            const u = getEffectivePilotUnit(p);
+            if (u && !excluded.includes(u) && !models.includes(u)) models.push(u);
+        });
         return models.sort();
-    }, [acList]);
+    }, [acList, plList]);
 
     const saveAc = async () => {
         if (!acForm.model || !acForm.tail) return;
@@ -5233,7 +5592,20 @@ const AdminPanel = ({ onLogout }) => {
                                 <option value="OTHER">Diğer</option>
                             </select>
                             {manualTitle && <input placeholder="Unvan Giriniz" className="w-full bg-forest-950 border border-forest-700 rounded p-2 text-white" value={plForm.title} onChange={e => setPlForm({ ...plForm, title: e.target.value })} />}
-                            <select className="w-full bg-forest-950 border border-forest-700 rounded p-2 text-white" value={plForm.unit || ''} onChange={e => setPlForm({ ...plForm, unit: e.target.value })}>
+                            <select 
+                                className="w-full bg-forest-950 border border-forest-700 rounded p-2 text-white" 
+                                value={plForm.unit || ''} 
+                                onChange={e => {
+                                    const nextUnit = e.target.value;
+                                    if (!nextUnit) {
+                                        setPlForm(prev => ({ ...prev, unit: '' }));
+                                        return;
+                                    }
+                                    const updated = computeUpdatedTitleForUnit(plForm.title, plForm.role, nextUnit);
+                                    setManualTitle(updated.title !== '' && !PERSONNEL_TITLES.includes(updated.title));
+                                    setPlForm(prev => ({ ...prev, unit: nextUnit, title: updated.title, role: updated.role }));
+                                }}
+                            >
                                 <option value="">Birim / Uçak Seçimi</option>
                                 {uniqueModels.map(m => <option key={m} value={m}>{m}</option>)}
                             </select>
@@ -5265,7 +5637,7 @@ const AdminPanel = ({ onLogout }) => {
                                                     city: p.city, 
                                                     title: p.title, 
                                                     start: p.activeFrom || DEFAULT_START_DATE, 
-                                                    unit: p.unit || '', 
+                                                    unit: getEffectivePilotUnit(p), 
                                                     photoUrl: p.photoUrl || '', 
                                                     tcNo: p.tcNo || '' 
                                                 }); 
@@ -5279,13 +5651,18 @@ const AdminPanel = ({ onLogout }) => {
                                             }}
                                         >
                                             <td className="p-2">{i + 1}</td>
-                                            <td className="p-2 flex items-center gap-2">
-                                                {p.fullName} 
+                                            <td className="p-2 flex items-center gap-2 flex-wrap">
+                                                <span>{p.fullName}</span>
                                                 {(p.photoUrl || window.photoCache[p.id]) && <ImageIcon size={14} className="text-forest-400" />}
+                                                {parseBakimSubeAktarma(p.bakimSubeAktarma).isTransferred && (
+                                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300 font-semibold">
+                                                        Bakım Şube ({p.bakimSubeAktarma})
+                                                    </span>
+                                                )}
                                             </td>
                                             <td className="p-2">{p.tcNo || '-'}</td>
                                             <td className="p-2 bg-forest-900/50"><span className="text-xs px-1 rounded bg-forest-800">{getDisplayTitle(p.title, p.role)}</span></td>
-                                            <td className="p-2">{p.unit || '-'}</td>
+                                            <td className="p-2">{getEffectivePilotUnit(p) || '-'}</td>
                                             <td className="p-2 text-right flex justify-end gap-1">
                                                 <button 
                                                     onClick={(e) => { 
@@ -6990,20 +7367,16 @@ const ReportDialog = ({ type, onClose, personnel, attendance, reportUnit, report
 
     const unitOrder = ["BELL-429", "C-650", "B-360", "T-70", "AT-802", "İDARİ"];
     const getPUnit = (p) => {
-        if (p.unit && unitOrder.includes(p.unit)) return p.unit;
-        if (p.unit === 'İDARİ BİRİM' || p.unit === 'TEKNİK EKİP' || p.unit === 'YER DESTEK') return "İDARİ";
-        const titleUpper = (p.title || '').toLocaleUpperCase('tr-TR');
-        if (titleUpper.includes('BELL')) return "BELL-429";
-        if (titleUpper.includes('C-650')) return "C-650";
-        if (titleUpper.includes('B-360')) return "B-360";
-        if (titleUpper.includes('T-70')) return "T-70";
-        if (titleUpper.includes('AT-802')) return "AT-802";
-        return "İDARİ";
+        const eff = getEffectivePilotUnit(p);
+        if (unitOrder.includes(eff)) return eff;
+        if (eff === 'İDARİ BİRİM' || eff === 'TEKNİK EKİP' || eff === 'YER DESTEK') return "İDARİ";
+        return eff || "İDARİ";
     };
 
     const filteredPersonnel = personnel.filter(p => {
         const isSeparated = (p.activeUntil && today > p.activeUntil) || (p.activeFrom && today < p.activeFrom);
         if (isSeparated) return false;
+        if (isTransferredOutOnDate(p, today)) return false;
 
         const unit = getPUnit(p);
 
@@ -7115,7 +7488,7 @@ const ReportDialog = ({ type, onClose, personnel, attendance, reportUnit, report
             <div className="space-y-6">
                 {unitsPresent.map(unit => {
                     const peopleInUnit = list.filter(p => getPUnit(p) === unit)
-                        .sort((a, b) => (a.rank || 999) - (b.rank || 999));
+                        .sort(compareByBirimSirasi);
                     
                     return (
                         <div key={unit} className="space-y-2">
@@ -7142,12 +7515,12 @@ const ReportDialog = ({ type, onClose, personnel, attendance, reportUnit, report
         const mesaiList = filteredPersonnel.filter(p => {
             const resolved = resolvePersonStatus(p, today, attendance);
             return resolved?.status === AttendanceStatus.PRESENT;
-        }).sort((a, b) => (a.rank || 999) - (b.rank || 999));
+        }).sort(compareByBirimSirasi);
 
         const beklemeList = filteredPersonnel.filter(p => {
             const resolved = resolvePersonStatus(p, today, attendance);
             return resolved?.status === AttendanceStatus.OTHER && resolved?.note?.toLocaleUpperCase('tr-TR').includes('BEKLEME');
-        }).sort((a, b) => (a.rank || 999) - (b.rank || 999));
+        }).sort(compareByBirimSirasi);
 
         const beklemeIdSet = new Set(beklemeList.map(b => b.id));
         const filteredMesai = mesaiList.filter(p => !beklemeIdSet.has(p.id));
@@ -7197,7 +7570,7 @@ const ReportDialog = ({ type, onClose, personnel, attendance, reportUnit, report
                                 const peopleInLoc = dutyPeople
                                     .filter(item => (item.resolved?.dutyLocation || 'BELİRSİZ').toLocaleUpperCase('tr-TR') === loc)
                                     .map(item => item.p)
-                                    .sort((a, b) => (a.rank || 999) - (b.rank || 999));
+                                    .sort(compareByBirimSirasi);
                                 
                                 return (
                                     <div key={loc} className="bg-forest-900/40 p-4 sm:p-6 rounded-2xl border border-forest-700/50 shadow-2xl w-full h-fit hover:border-orange-500/30 transition-all duration-300">
@@ -7219,7 +7592,7 @@ const ReportDialog = ({ type, onClose, personnel, attendance, reportUnit, report
         const fmiPeople = filteredPersonnel.filter(p => {
             const resolved = resolvePersonStatus(p, today, attendance);
             return resolved?.status === AttendanceStatus.LEAVE && resolved?.leaveType === LeaveType.OVERTIME;
-        }).sort((a, b) => (a.rank || 999) - (b.rank || 999));
+        }).sort(compareByBirimSirasi);
 
         return (
             <div className="fixed inset-0 bg-forest-950/98 z-[200] overflow-y-auto p-4 md:p-8 md:px-12 animate-fade-in backdrop-blur-xl flex flex-col">
@@ -7426,6 +7799,8 @@ const AttendanceView = ({ initialModel = null, initialStartDate = getTodayString
     const [att, setAtt] = useState({});
     const [loading, setLoading] = useState(true);
     const [isOrderChanged, setIsOrderChanged] = useState(false);
+    const [orderEditPid, setOrderEditPid] = useState(null);
+    const [orderEditVal, setOrderEditVal] = useState('');
 
     // Tab State
     const [activeTab, setActiveTab] = useState('PILOT');
@@ -7468,9 +7843,9 @@ const AttendanceView = ({ initialModel = null, initialStartDate = getTodayString
     const muratReportRef = useRef(null);
     const muratReportPromiseRef = useRef(null);
 
-    const ensureMuratAkmeseLoaded = useCallback(async () => {
-        if (muratReportRef.current?.person) return muratReportRef.current;
-        if (!muratReportPromiseRef.current) {
+    const ensureMuratAkmeseLoaded = useCallback(async (forceRefresh = false) => {
+        if (!forceRefresh && muratReportRef.current?.person) return muratReportRef.current;
+        if (forceRefresh || !muratReportPromiseRef.current) {
             muratReportPromiseRef.current = fetchMuratAkmeseReportData()
                 .then(data => {
                     if (data && data.person) {
@@ -7481,7 +7856,7 @@ const AttendanceView = ({ initialModel = null, initialStartDate = getTodayString
                 })
                 .catch(err => {
                     console.warn('Murat Akmeşe veri çekme uyarısı:', err);
-                    return null;
+                    return muratReportRef.current || null;
                 })
                 .finally(() => {
                     muratReportPromiseRef.current = null;
@@ -7614,26 +7989,19 @@ const AttendanceView = ({ initialModel = null, initialStartDate = getTodayString
                 const specificAircraftTags = ['BELL429', 'C650', 'B360', 'T70', 'AT802'];
 
                 UNITS_ORDER.forEach(m => {
-                    const mNameNormalized = m.replace(/[^a-zA-Z0-9ğüşıöçĞÜŞİÖÇ]/g, '').toLocaleUpperCase('tr-TR');
-                    
                     const relevantPersonnel = finalPersonnel.filter(p => {
-                        if (YONETIM_NAMES.includes(p.fullName)) return false;
-
                         const pStart = p.activeFrom || '2000-01-01';
                         const pEnd = p.activeUntil || '2099-12-31';
                         if (today < pStart || today > pEnd) return false;
+                        if (isTransferredOutOnDate(p, today)) return false;
+
+                        const effUnit = getEffectivePilotUnit(p);
+                        if (effUnit === 'YÖNETİM') return false;
 
                         if (m === 'İDARİ') {
-                            return (p.title || '').toLocaleUpperCase('tr-TR').includes('MEMUR');
+                            return effUnit === 'İDARİ' || effUnit === 'İDARİ BİRİM' || effUnit === 'TEKNİK EKİP' || effUnit === 'YER DESTEK';
                         }
-
-                        if (p.unit) {
-                            return p.unit === m;
-                        }
-
-                        const titleUpper = (p.title || '').toLocaleUpperCase('tr-TR');
-                        const tClean = titleUpper.replace(/[^a-zA-Z0-9ğüşıöçĞÜŞİÖÇ]/g, '');
-                        return tClean.includes(mNameNormalized);
+                        return effUnit === m;
                     });
 
                     if (m === 'İDARİ') {
@@ -7789,33 +8157,32 @@ const AttendanceView = ({ initialModel = null, initialStartDate = getTodayString
     };
 
     const movePerson = (index, direction) => {
-        const newPeople = [...people];
-        if (direction === 'up' && index > 0) {
-            [newPeople[index], newPeople[index - 1]] = [newPeople[index - 1], newPeople[index]];
-        } else if (direction === 'down' && index < newPeople.length - 1) {
-            [newPeople[index], newPeople[index + 1]] = [newPeople[index + 1], newPeople[index]];
+        const res = reorderPersonListStep(people, index, direction);
+        const moved = res.list[res.newIndex];
+        setPeople(res.list);
+        if (res.newIndex !== index) setIsOrderChanged(true);
+        if (moved) {
+            setOrderEditPid(moved.id);
+            setOrderEditVal(String(res.newIndex + 1));
         }
-        setPeople(newPeople);
-        setIsOrderChanged(true);
+    };
+
+    const applyDirectOrderRank = (personId, rankVal) => {
+        const res = reorderPersonListToRank(people, personId, rankVal);
+        setPeople(res.list);
+        if (res.newIndex !== -1) setIsOrderChanged(true);
+        setOrderEditPid(null);
     };
 
     const saveOrder = async () => {
         setLoading(true);
         try {
-            // Update RANK for all personnel based on current order in 'people'
-            // Note: 'people' is a subset, but we should update their rank globally
-            const updatedGlobalList = allPersonnel.map(p => {
-                const idx = people.findIndex(x => x.id === p.id);
-                if (idx !== -1) {
-                    return { ...p, rank: idx + 1 };
-                }
-                return p;
-            });
-            
+            const updatedGlobalList = buildGlobalListWithUnitOrder(allPersonnel, people);
             await storageService.savePersonnel(updatedGlobalList);
             setAllPersonnel(updatedGlobalList);
             setIsOrderChanged(false);
-            alert("Sıralama kaydedildi.");
+            setOrderEditPid(null);
+            alert("Birim sıralaması kaydedildi.");
         } catch (e) {
             alert("Sıralama kaydedilemedi: " + e.message);
         } finally {
@@ -7836,21 +8203,16 @@ const AttendanceView = ({ initialModel = null, initialStartDate = getTodayString
                     p.fullName.toLocaleUpperCase('tr-TR').includes(searchName.toLocaleUpperCase('tr-TR'))
                 );
             } else if (selModel === 'İDARİ' || selModel === AircraftModel.IDARI) {
-                const specificAircraftTags = ['BELL429', 'C650', 'B360', 'T70', 'AT802'];
                 targetP = allPersonnel.filter(p => {
-                    if (YONETIM_NAMES.includes(p.fullName)) return false;
-
                     const pStart = p.activeFrom || '2000-01-01';
                     const pEnd = p.activeUntil || '2099-12-31';
                     const isActiveInRange = pStart <= rangeEndDate && pEnd >= rangeStartDate;
                     if (!isActiveInRange) return false;
+                    if (isTransferredOutForRange(p, rangeStartDate, rangeEndDate)) return false;
 
-                    if (p.unit) {
-                        return (p.title || '').toLocaleUpperCase('tr-TR').includes('MEMUR');
-                    }
-
-                    const titleUpper = (p.title || '').toLocaleUpperCase('tr-TR');
-                    return titleUpper.includes('MEMUR');
+                    const effUnit = getEffectivePilotUnit(p);
+                    if (effUnit === 'YÖNETİM') return false;
+                    return effUnit === 'İDARİ' || effUnit === 'İDARİ BİRİM' || effUnit === 'TEKNİK EKİP' || effUnit === 'YER DESTEK';
                 });
 
                 if (searchName) {
@@ -7859,23 +8221,14 @@ const AttendanceView = ({ initialModel = null, initialStartDate = getTodayString
                     );
                 }
             } else if (selModel) {
-                const specificAircraftTags = ['BELL429', 'C650', 'B360', 'T70', 'AT802'];
                 targetP = allPersonnel.filter(p => {
-                    if (YONETIM_NAMES.includes(p.fullName)) return false;
-
                     const pStart = p.activeFrom || '2000-01-01';
                     const pEnd = p.activeUntil || '2099-12-31';
                     const isActiveInRange = pStart <= rangeEndDate && pEnd >= rangeStartDate;
                     if (!isActiveInRange) return false;
+                    if (isTransferredOutForRange(p, rangeStartDate, rangeEndDate)) return false;
 
-                    if (p.unit) {
-                        return p.unit === selModel;
-                    }
-
-                    const titleUpper = (p.title || '').toLocaleUpperCase('tr-TR');
-                    const tClean = titleUpper.replace(/[^a-zA-Z0-9ğüşıöçĞÜŞİÖÇ]/g, '');
-                    const mNameNormalized = selModel.replace(/[^a-zA-Z0-9ğüşıöçĞÜŞİÖÇ]/g, '').toLocaleUpperCase('tr-TR');
-                    return tClean.includes(mNameNormalized);
+                    return getEffectivePilotUnit(p) === selModel;
                 });
 
                 if (searchName) {
@@ -7885,7 +8238,7 @@ const AttendanceView = ({ initialModel = null, initialStartDate = getTodayString
                 }
             }
 
-            targetP.sort((a, b) => (a.rank || 999) - (b.rank || 999));
+            targetP.sort(compareByBirimSirasi);
 
             setPeople(targetP);
             setLoading(false);
@@ -8637,22 +8990,18 @@ const AttendanceView = ({ initialModel = null, initialStartDate = getTodayString
             const muratData = await ensureMuratAkmeseLoaded();
             const rawRecs = storageService.getAttendanceSync();
             const rawPersonnel = await storageService.getPersonnelSync();
-            const { personnel: finalPersonnel, recs: freshRecs } = mergeMuratAkmeseForReport(rawPersonnel, rawRecs, muratData);
+            const { personnel: finalPersonnel, recs: freshRecs } = mergeMuratAkmeseForReport(rawPersonnel, rawRecs, muratData, { includeTransferredAttendance: false });
             const unitOrder = ["BELL-429", "C-650", "B-360", "T-70", "AT-802", "İDARİ"];
             const fUK = (p) => {
-                if (p.unit && unitOrder.includes(p.unit)) return p.unit;
-                if (p.unit === 'İDARİ BİRİM' || p.unit === 'TEKNİK EKİP' || p.unit === 'YER DESTEK') return "İDARİ";
-                const titleUpper = (p.title || '').toLocaleUpperCase('tr-TR');
-                if (titleUpper.includes('BELL')) return "BELL-429";
-                if (titleUpper.includes('C-650')) return "C-650";
-                if (titleUpper.includes('B-360')) return "B-360";
-                if (titleUpper.includes('T-70')) return "T-70";
-                if (titleUpper.includes('AT-802')) return "AT-802";
-                return "İDARİ";
+                const eff = getEffectivePilotUnit(p);
+                if (unitOrder.includes(eff)) return eff;
+                if (eff === 'İDARİ BİRİM' || eff === 'TEKNİK EKİP' || eff === 'YER DESTEK') return "İDARİ";
+                return eff || "İDARİ";
             };
             let targetP = [...finalPersonnel];
             const startDateForFilter = isDaily ? getTodayString() : (dates.start || getTodayString()), endDateForFilter = isDaily ? getTodayString() : (dates.end || getTodayString());
             targetP = targetP.filter(p => !(p.activeUntil && p.activeUntil < startDateForFilter) && !(p.activeFrom && p.activeFrom > endDateForFilter));
+            targetP = targetP.filter(p => !isTransferredOutForRange(p, startDateForFilter, endDateForFilter));
 
             // Unit selection filter
             if (reportUnit && reportUnit !== 'TÜM BİRİMLER') {
@@ -8672,7 +9021,7 @@ const AttendanceView = ({ initialModel = null, initialStartDate = getTodayString
                 let idxB = unitOrder.indexOf(uB); 
                 if (idxA === -1) idxA = unitOrder.length; 
                 if (idxB === -1) idxB = unitOrder.length; 
-                return idxA !== idxB ? idxA - idxB : (a.rank || 999) - (b.rank || 999);
+                return idxA !== idxB ? idxA - idxB : compareByBirimSirasi(a, b);
             });
             let days = [];
             if (isDaily) { 
@@ -8894,14 +9243,9 @@ else {
     const computeStatisticsReportData = useCallback((recsSource, personnelSource) => {
         const unitOrder = ["BELL-429", "C-650", "B-360", "T-70", "AT-802", "İDARİ"];
         const fUK = (p) => {
-            if (p.unit && unitOrder.includes(p.unit)) return p.unit;
-            if (p.unit === 'İDARİ BİRİM' || p.unit === 'TEKNİK EKİP' || p.unit === 'YER DESTEK') return "İDARİ";
-            const titleUpper = (p.title || '').toLocaleUpperCase('tr-TR');
-            if (titleUpper.includes('BELL')) return "BELL-429";
-            if (titleUpper.includes('C-650')) return "C-650";
-            if (titleUpper.includes('B-360')) return "B-360";
-            if (titleUpper.includes('T-70')) return "T-70";
-            if (titleUpper.includes('AT-802')) return "AT-802";
+            const eff = getEffectivePilotUnit(p);
+            if (unitOrder.includes(eff)) return eff;
+            if (eff === 'İDARİ BİRİM' || eff === 'TEKNİK EKİP' || eff === 'YER DESTEK' || eff === 'YÖNETİM') return "İDARİ";
             return "İDARİ";
         };
 
@@ -9269,15 +9613,10 @@ else {
         const isWe = dObj.getDay() === 0 || dObj.getDay() === 6;
         const unitOrder = ["BELL-429", "C-650", "B-360", "T-70", "AT-802", "İDARİ"];
         const getPUnit = (p) => {
-            if (p.unit && unitOrder.includes(p.unit)) return p.unit;
-            if (p.unit === 'İDARİ BİRİM' || p.unit === 'TEKNİK EKİP' || p.unit === 'YER DESTEK') return "İDARİ";
-            const titleUpper = (p.title || '').toLocaleUpperCase('tr-TR');
-            if (titleUpper.includes('BELL')) return "BELL-429";
-            if (titleUpper.includes('C-650')) return "C-650";
-            if (titleUpper.includes('B-360')) return "B-360";
-            if (titleUpper.includes('T-70')) return "T-70";
-            if (titleUpper.includes('AT-802')) return "AT-802";
-            return "İDARİ";
+            const eff = getEffectivePilotUnit(p);
+            if (unitOrder.includes(eff)) return eff;
+            if (eff === 'İDARİ BİRİM' || eff === 'TEKNİK EKİP' || eff === 'YER DESTEK') return "İDARİ";
+            return eff || "İDARİ";
         };
         const recByPerson = new Map();
         (allRecs || []).forEach(r => {
@@ -9288,6 +9627,7 @@ else {
         });
         const filtered = (allPersonnel || []).filter(p => {
             if ((p.activeUntil && today > p.activeUntil) || (p.activeFrom && today < p.activeFrom)) return false;
+            if (isTransferredOutOnDate(p, today)) return false;
             if (reportSearch && reportSearch.trim() !== '') {
                 const searchLower = reportSearch.toLocaleUpperCase('tr-TR').trim();
                 return Boolean(p.fullName && p.fullName.toLocaleUpperCase('tr-TR').includes(searchLower));
@@ -9342,7 +9682,7 @@ else {
     const exportStatisticsExcel = async (overrideOrbisMap = null, overrideOrbisRows = null) => {
         setLoading(true);
         try {
-            const muratData = await ensureMuratAkmeseLoaded();
+            const muratData = await ensureMuratAkmeseLoaded(true);
             const rawRecs = storageService.getAttendanceSync();
             const rawPersonnel = await storageService.getPersonnelSync();
             const { personnel: finalPersonnel, recs: freshRecs } = mergeMuratAkmeseForReport(rawPersonnel, rawRecs, muratData);
@@ -9392,7 +9732,7 @@ else {
     };
 
     const requestStatisticsExport = async () => {
-        const muratData = muratReportRef.current || await ensureMuratAkmeseLoaded();
+        const muratData = await ensureMuratAkmeseLoaded(true);
         const { personnel: reportPers } = mergeMuratAkmeseForReport(allPersonnel, allRecs, muratData);
         const latestStore = loadSavedOrbisStore(reportPers);
         setOrbisStoreMeta(latestStore);
@@ -9402,7 +9742,7 @@ else {
 
     const confirmStatisticsExport = async () => {
         setShowOrbisConfirmModal(false);
-        const muratData = muratReportRef.current || await ensureMuratAkmeseLoaded();
+        const muratData = muratReportRef.current || await ensureMuratAkmeseLoaded(true);
         const { personnel: reportPers } = mergeMuratAkmeseForReport(allPersonnel, allRecs, muratData);
         const latestStore = orbisConfirmInfo || loadSavedOrbisStore(reportPers);
         const storeMap = latestStore ? buildOrbisFmiMap(latestStore, reportPers) : {};
@@ -9421,11 +9761,18 @@ else {
                 <div className="bg-forest-950/40 p-3 rounded border border-forest-800 flex flex-col xl:flex-row gap-4 items-start xl:items-center justify-between transition-all duration-300">
                     <div className="w-full xl:w-1/4 flex gap-2 items-center">
                         <div className="flex flex-col gap-1 mr-2">
-                            <button onClick={() => movePerson(i, 'up')} className="text-forest-500 hover:text-white"><ArrowUp size={14} /></button>
-                            <button onClick={() => movePerson(i, 'down')} className="text-forest-500 hover:text-white"><ArrowDown size={14} /></button>
+                            <button type="button" onClick={() => movePerson(i, 'up')} className="text-forest-500 hover:text-white"><ArrowUp size={14} /></button>
+                            <button type="button" onClick={() => movePerson(i, 'down')} className="text-forest-500 hover:text-white"><ArrowDown size={14} /></button>
                         </div>
                         <button onClick={() => openDetailModalWithAuth(p)} title="Detaylı Günlük Giriş" className="bg-blue-600 p-1.5 rounded shadow-sm hover:bg-blue-500 text-white flex items-center justify-center"><CalendarDays size={18} /></button>
-                        <span className="text-forest-500 w-6 text-center">{i + 1}</span>
+                        {orderEditPid === p.id ? (
+                            <div className="flex items-center gap-1 bg-forest-900 border border-amber-400/70 rounded px-1 py-0.5">
+                                <input type="number" min={1} max={people.length} value={orderEditVal} onChange={e => setOrderEditVal(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); applyDirectOrderRank(p.id, orderEditVal); } if (e.key === 'Escape') setOrderEditPid(null); }} className="w-11 bg-forest-950 border border-forest-600 rounded px-1 py-0.5 text-xs text-white text-center outline-none" autoFocus />
+                                <button type="button" onClick={() => applyDirectOrderRank(p.id, orderEditVal)} className="bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded">✓</button>
+                            </div>
+                        ) : (
+                            <button type="button" onClick={() => { setOrderEditPid(p.id); setOrderEditVal(String(i + 1)); }} title="Sıra no yazmak için tıklayın" className="text-amber-300 hover:bg-forest-800 border border-forest-700/70 rounded px-1.5 py-0.5 min-w-[26px] text-center font-bold text-xs">{i + 1}</button>
+                        )}
                         <div 
                             className="cursor-help relative group/name flex items-center gap-3"
                             onMouseEnter={(e) => {
@@ -9498,20 +9845,16 @@ else {
         const unitOrder = ["BELL-429", "C-650", "B-360", "T-70", "AT-802", "İDARİ"];
         
         const getPUnit = (p) => {
-            if (p.unit && unitOrder.includes(p.unit)) return p.unit;
-            if (p.unit === 'İDARİ BİRİM' || p.unit === 'TEKNİK EKİP' || p.unit === 'YER DESTEK') return "İDARİ";
-            const titleUpper = (p.title || '').toLocaleUpperCase('tr-TR');
-            if (titleUpper.includes('BELL')) return "BELL-429";
-            if (titleUpper.includes('C-650')) return "C-650";
-            if (titleUpper.includes('B-360')) return "B-360";
-            if (titleUpper.includes('T-70')) return "T-70";
-            if (titleUpper.includes('AT-802')) return "AT-802";
-            return "İDARİ";
+            const eff = getEffectivePilotUnit(p);
+            if (unitOrder.includes(eff)) return eff;
+            if (eff === 'İDARİ BİRİM' || eff === 'TEKNİK EKİP' || eff === 'YER DESTEK') return "İDARİ";
+            return eff || "İDARİ";
         };
 
         const mobileFilteredPersonnel = allPersonnel.filter(p => {
             const isSeparated = (p.activeUntil && selectedDateStr > p.activeUntil) || (p.activeFrom && selectedDateStr < p.activeFrom);
             if (isSeparated) return false;
+            if (isTransferredOutOnDate(p, selectedDateStr)) return false;
 
             if (selectedMobileUnit) {
                 return getPUnit(p) === selectedMobileUnit;
@@ -9889,7 +10232,7 @@ else {
                     <div className="flex gap-2">
                         <button 
                             onClick={async () => {
-                                await ensureMuratAkmeseLoaded();
+                                await ensureMuratAkmeseLoaded(true);
                                 setShowAnalyticsModal(true);
                             }} 
                             disabled={isLiveSyncing || isUnitsLoading}
@@ -10297,9 +10640,7 @@ else {
         </div>
     );
 
-    const pilots = people.filter(p => p.role === Role.PILOT || (p.title && p.title.toLocaleUpperCase('tr-TR').includes('PİLOT')));
-    const others = people.filter(p => !pilots.includes(p));
-    const allPersonnelList = [...pilots, ...others];
+    const allPersonnelList = people;
 
     // MOBILE PERSONNEL ATTENDANCE VIEW
     if (isMobile) {
@@ -10465,7 +10806,7 @@ else {
             <Card title="Personel Listesi">
                  <div className="relative">
                      <div className="grid gap-4">
-                        {[...pilots, ...others].map((p, i) => renderPersonRow(p, i))}
+                        {people.map((p, i) => renderPersonRow(p, i))}
                     </div>
                 </div>
             </Card>
